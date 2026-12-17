@@ -1,0 +1,44 @@
+<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Muse 流体云 · 服务器版</title>
+<style>
+:root{--bg:#F2F3F5;--card:#fff;--text:#1a1a18;--muted:#6b6f76;--line:#E6E8EB;--blue:#0A59F7}
+@media(prefers-color-scheme:dark){:root{--bg:#000;--card:#1C1C1E;--text:#f5f5f5;--muted:#9a9da3;--line:#2C2C2E;--blue:#3D8BFF}}
+*{box-sizing:border-box}body{font-family:system-ui,-apple-system,"PingFang SC","Microsoft YaHei",sans-serif;background:var(--bg);color:var(--text);margin:0;padding:28px 18px 48px}
+.wrap{max-width:780px;margin:auto}h1{font-size:30px;margin:8px 0 6px}.sub{color:var(--muted);line-height:1.7}
+.card{background:var(--card);border-radius:20px;padding:6px 20px;margin:18px 0}
+.row{padding:16px 0;border-bottom:.5px solid var(--line);line-height:1.7}.row:last-child{border:0}
+.row b{display:block;margin-bottom:2px}.row span{color:var(--muted);font-size:14px}
+.btn{display:inline-block;background:var(--blue);color:#fff;text-decoration:none;padding:12px 26px;border-radius:999px;font-weight:600;margin:6px 8px 6px 0}
+.btn.ghost{background:var(--card);color:var(--blue)}
+code{background:var(--bg);padding:2px 8px;border-radius:8px;font-size:13px}
+pre{background:var(--card);border-radius:16px;padding:16px;overflow:auto;font-size:13px;line-height:1.6}
+.pill{display:inline-block;background:var(--blue);color:#fff;border-radius:999px;padding:3px 12px;font-size:12px}
+</style></head><body><div class="wrap">
+<span class="pill">多用户 · 自建服务器</span>
+<h1>Muse 流体云 · 服务器版</h1>
+<p class="sub">Muse 在后台要审批时，不用打开 Muse，直接在 ColorOS 流体云胶囊上批准 / 拒绝。服务器常驻登录监听 muse.ai，手机 App 只跟你的服务器 API 交互——手机不用梯子，进程不被 ColorOS 冻结，审批秒推。</p>
+<a class="btn" href="/admin">后台管理</a><a class="btn ghost" href="/api/health">服务状态</a>
+
+<div class="card">
+<div class="row"><b>多用户</b><span>邀请码注册，每用户独立账号、API Key 与浏览器会话，互不干扰。</span></div>
+<div class="row"><b>隐私</b><span>Muse Cookie 加密存储在服务器；后台只能看用户列表与在线状态，看不到也导不出任何人的 Cookie。不存 Muse 密码。</span></div>
+<div class="row"><b>取消登录</b><span>用户在 App 一键注销，服务器立即删除其加密 Cookie 并关闭会话。</span></div>
+<div class="row"><b>不是代理</b><span>服务器自己登录监听审批，App 只调自有 API，不转发用户流量。</span></div>
+</div>
+
+<h2>自己部署</h2>
+<p class="sub">一台能直连 muse.ai 的服务器（2G 内存起，建议 4G+），一条命令：</p>
+<pre>git clone https://github.com/guojialelexiaoguo123-cloud/muse-fluid-server.git
+cd muse-fluid-server
+sudo DOMAIN=muse.example.com ./deploy.sh</pre>
+<p class="sub">脚本自动装依赖、生成加密密钥与管理员令牌、写 systemd 服务与 Caddy 配置。部署后打开你的域名就是这个页面，<code>/admin</code> 是后台管理。</p>
+
+<h2>使用</h2>
+<div class="card">
+<div class="row"><b>1. 装 App</b><span>服务器版 App（COUI 风格），填服务器地址，用邀请码注册。</span></div>
+<div class="row"><b>2. 登录 Muse</b><span>App 内 WebView 登录 muse.ai，一键上传会话；记得开系统「流体云显示实时通知」。</span></div>
+<div class="row"><b>3. 胶囊审批</b><span>审批出现时流体云胶囊弹出具体请求，点「允许一次」或「拒绝」即可。</span></div>
+</div>
+<p class="sub">本地版（手机 WebView 监听）与服务器版可共存，互不影响。</p>
+</div></body></html>

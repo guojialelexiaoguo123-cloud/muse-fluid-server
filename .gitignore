@@ -1,0 +1,10 @@
+*.keystore
+*.jks
+.env
+*.db
+__pycache__/
+build/
+.gradle/
+local.properties
+cookies/
+profiles/
