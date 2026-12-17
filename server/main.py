@@ -44,7 +44,10 @@ except Exception as _e:
     print("watcher unavailable:", _e); WATCHER = None
 
 def db():
-    c = sqlite3.connect(DB); c.row_factory = sqlite3.Row
+    c = sqlite3.connect(DB, timeout=10); c.row_factory = sqlite3.Row
+    c.execute("PRAGMA journal_mode=WAL")
+    c.execute("PRAGMA busy_timeout=10000")
+    c.execute("PRAGMA synchronous=NORMAL")
     c.execute("""CREATE TABLE IF NOT EXISTS users(
         id INTEGER PRIMARY KEY, name TEXT UNIQUE, pass_hash TEXT, api_key_hash TEXT,
         cookie_enc BLOB, created_at REAL, last_login REAL, last_seen REAL,
@@ -86,12 +89,15 @@ class H(BaseHTTPRequestHandler):
                 return self.send_json(403, {"error": "forbidden"})
             c = db(); rows = c.execute("SELECT id,name,role,created_at,last_login,last_seen,approval_count,(cookie_enc IS NOT NULL) AS has_session FROM users").fetchall(); c.close()
             now = time.time()
-            return self.send_json(200, {"users": [dict(r, online=bool(r["last_seen"] and now-r["last_seen"]<90)) for r in rows]})
+            return self.send_json(200, {"users": [dict(r, has_session=bool(r["has_session"]),
+                muse_logged_in=bool(r["has_session"]),
+                online=bool(r["last_seen"] and now-r["last_seen"]<90)) for r in rows]})
         if u.path == "/api/me":
             user = self.auth_user()
             if not user: return self.send_json(401, {"error": "unauthorized"})
             return self.send_json(200, {"name": user["name"], "role": user["role"] or "user",
-                                        "has_session": user["cookie_enc"] is not None})
+                                        "has_session": user["cookie_enc"] is not None,
+                                        "muse_logged_in": user["cookie_enc"] is not None})
         if u.path == "/api/approvals/stream":
             user = self.auth_user()
             if not user: return self.send_json(401, {"error": "unauthorized"})
@@ -181,7 +187,7 @@ class H(BaseHTTPRequestHandler):
             if WATCHER:
                 try: WATCHER.attach(user["id"], cookie); note = "watcher attached"
                 except Exception as e: return self.send_json(500, {"error": f"watcher attach failed: {e}"})
-            return self.send_json(200, {"ok": True, "note": note})
+            return self.send_json(200, {"ok": True, "note": note, "has_session": True, "muse_logged_in": True})
         if u.path == "/api/session/logout":
             c = db(); c.execute("UPDATE users SET cookie_enc=NULL WHERE id=?", (user["id"],)); c.commit(); c.close()
             with _lock: _approvals.pop(user["id"], None)

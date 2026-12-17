@@ -31,6 +31,8 @@ import android.webkit.CookieManager;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.widget.EditText;
+import android.widget.ImageView;
+import android.widget.ProgressBar;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
@@ -52,23 +54,29 @@ import java.util.Locale;
 /** COUI 风格主界面：注册(邀请码)→WebView 登录 Muse→上传 Cookie→胶囊审批。
  *  管理员邀请码注册后显示内置管理后台（用户列表/在线状态，看不到 Cookie）。 */
 public class MainActivity extends Activity {
-    static final int VERSION_CODE = 4;
-    static final String VERSION_NAME = "1.2";
+    static final int VERSION_CODE = 6;
+    static final String VERSION_NAME = "1.5";
 
     private boolean dark;
     private int cBg, cCard, cText, cSub, cDivider, cAccent, cPressed, cChip;
     private static final int GREEN = Color.parseColor("#00B578");
     private static final int RED = Color.parseColor("#FA2C19");
 
-    private TextView statusValue, accountValue, roleBadge, adminList, webToggle, serviceBtn;
+    private TextView statusValue, accountValue, museValue, roleBadge, adminList, adminUpdated, webToggle, serviceBtn, uploadBtn, cancelBtn, loggedBanner, reloginBtn, webTip;
+    private View webBtnsRow;
     private View adminCard, dotView;
     private EditText serverInput, nameInput, passInput, inviteInput;
     private WebView webView;
     private FrameLayout webContainer;
     private boolean webExpanded = false;
     private final Handler ui = new Handler(Looper.getMainLooper());
+    private int tickCount = 0;
     private final Runnable ticker = new Runnable() {
-        @Override public void run() { refreshStatus(); ui.postDelayed(this, 3000); }
+        @Override public void run() {
+            refreshStatus();
+            if (++tickCount % 2 == 0) { syncMe(); if (Api.isAdmin(MainActivity.this)) loadAdminUsers(true); }
+            ui.postDelayed(this, 2500);
+        }
     };
 
     private int dp(float v) { return Math.round(v * getResources().getDisplayMetrics().density); }
@@ -168,7 +176,7 @@ public class MainActivity extends Activity {
         refreshStatus();
         checkUpdate(false);
     }
-    @Override protected void onResume() { super.onResume(); ui.post(ticker); }
+    @Override protected void onResume() { super.onResume(); ui.post(ticker); if (Api.isAdmin(this)) loadAdminUsers(true); }
     @Override protected void onPause() { super.onPause(); ui.removeCallbacks(ticker); }
 
     private void buildUi() {
@@ -210,6 +218,9 @@ public class MainActivity extends Activity {
         statusCard.addView(divider());
         accountValue = valueText("未注册");
         statusCard.addView(row("账号", accountValue));
+        statusCard.addView(divider());
+        museValue = valueText("未登录");
+        statusCard.addView(row("Muse 登录", museValue));
         root.addView(statusCard);
         serviceBtn = capsuleBtn("启动监听", true, v -> toggleService());
         root.addView(serviceBtn, lpM(12, 0));
@@ -242,9 +253,20 @@ public class MainActivity extends Activity {
         // Muse 登录
         root.addView(sectionTitle("Muse 登录（服务器监听）"));
         LinearLayout webCard = card();
-        TextView tip = text("在下方网页登录 muse.ai（手机号/邮箱+验证码），登录成功后点「上传会话到服务器」。Cookie 加密存服务器，不存密码；后台看不到你的 Cookie。", 13, cSub, false);
-        tip.setPadding(0, dp(10), 0, dp(10));
-        webCard.addView(tip);
+        webTip = text("在下方网页登录 muse.ai（手机号/邮箱+验证码），登录成功后点「上传会话到服务器」。Cookie 加密存服务器，不存密码；后台看不到你的 Cookie。", 13, cSub, false);
+        webTip.setPadding(0, dp(10), 0, dp(10));
+        webCard.addView(webTip);
+        loggedBanner = text("✅ 已登录 Muse · 服务器监听审批中", 16, GREEN, true);
+        loggedBanner.setGravity(Gravity.CENTER);
+        loggedBanner.setBackground(round(cChip, 14));
+        loggedBanner.setPadding(dp(14), dp(14), dp(14), dp(14));
+        loggedBanner.setVisibility(View.GONE);
+        webCard.addView(loggedBanner, lpM(10, 10));
+        reloginBtn = capsuleBtn("重新登录", true, v -> {
+            Api.prefs(this).edit().putBoolean("muse_logged_in", false).apply(); refreshLoginUi();
+        });
+        reloginBtn.setVisibility(View.GONE);
+        webCard.addView(reloginBtn, lpM(0, 6));
         webContainer = new FrameLayout(this);
         webContainer.setBackground(round(cChip, 14));
         webView = new WebView(this);
@@ -257,19 +279,21 @@ public class MainActivity extends Activity {
         webContainer.addView(webView, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, dp(320)));
         webCard.addView(webContainer, lpM(0, 10));
-        LinearLayout webBtns = new LinearLayout(this);
+        LinearLayout webBtns = new LinearLayout(this); webBtnsRow = webBtns;
         webBtns.setOrientation(LinearLayout.HORIZONTAL);
         webToggle = capsuleBtn("放大网页", false, v -> toggleWeb());
-        TextView upload = capsuleBtn("上传会话到服务器", true, v -> uploadCookie());
+        uploadBtn = capsuleBtn("上传会话到服务器", true, v -> uploadCookie()); TextView upload = uploadBtn;
         webBtns.addView(webToggle, lp(0, ViewGroup.LayoutParams.WRAP_CONTENT));
         ((LinearLayout.LayoutParams) webToggle.getLayoutParams()).weight = 1;
         LinearLayout.LayoutParams lp3 = lp(0, ViewGroup.LayoutParams.WRAP_CONTENT);
         lp3.weight = 1; lp3.leftMargin = dp(10);
         webBtns.addView(upload, lp3);
         webCard.addView(webBtns, lpM(0, 6));
-        TextView cancel = capsuleBtn("取消登录（删除服务器会话）", false, v -> cancelLogin());
-        cancel.setTextColor(RED);
-        webCard.addView(cancel, lpM(0, 12));
+        cancelBtn = text("取消登录（删除服务器会话）", 13, RED, false);
+        cancelBtn.setGravity(Gravity.CENTER);
+        cancelBtn.setPadding(dp(14), dp(10), dp(14), dp(14));
+        cancelBtn.setClickable(true); cancelBtn.setOnClickListener(v -> cancelLogin());
+        webCard.addView(cancelBtn, lpM(0, 6));
         root.addView(webCard);
 
         // 管理后台（仅管理员邀请码注册可见）
@@ -312,8 +336,10 @@ public class MainActivity extends Activity {
         adminList = text("点下方按钮刷新用户列表", 14, cSub, false);
         adminList.setPadding(0, dp(12), 0, dp(12));
         c.addView(adminList);
-        TextView refresh = capsuleBtn("刷新用户列表", true, v -> loadAdminUsers());
+        TextView refresh = capsuleBtn("刷新用户列表", true, v -> loadAdminUsers(false));
         c.addView(refresh, lpM(0, 12));
+        adminUpdated = text("", 12, cSub, false);
+        adminUpdated.setPadding(0, 0, 0, dp(8)); c.addView(adminUpdated);
         TextView privacy = text("只能查看用户与在线状态，无法查看或导出任何用户 Cookie。", 12, cSub, false);
         privacy.setPadding(0, 0, 0, dp(12));
         c.addView(privacy);
@@ -333,6 +359,37 @@ public class MainActivity extends Activity {
                 ? name + (Api.isAdmin(this) ? " · 管理员" : " · 普通用户")
                 : "未注册/登录");
         adminCard.setVisibility(Api.isAdmin(this) ? View.VISIBLE : View.GONE);
+        refreshLoginUi();
+    }
+
+    private void refreshLoginUi() {
+        boolean logged = Api.prefs(this).getBoolean("muse_logged_in", false);
+        if (museValue != null) {
+            museValue.setText(logged ? "✅ 已登录" : "未登录");
+            museValue.setTextColor(logged ? GREEN : cSub);
+        }
+        if (loggedBanner == null) return;
+        loggedBanner.setVisibility(logged ? View.VISIBLE : View.GONE);
+        reloginBtn.setVisibility(logged ? View.VISIBLE : View.GONE);
+        webTip.setVisibility(logged ? View.GONE : View.VISIBLE);
+        webContainer.setVisibility(logged ? View.GONE : View.VISIBLE);
+        webBtnsRow.setVisibility(logged ? View.GONE : View.VISIBLE);
+        cancelBtn.setVisibility(logged ? View.VISIBLE : View.GONE);
+    }
+
+    /** 同步服务器真实登录状态（/api/me），界面以服务器为准。 */
+    private void syncMe() {
+        if (!Api.loggedIn(this)) return;
+        bg(() -> {
+            try {
+                Api.Result r = Api.request(this, "GET", "/api/me?t=" + System.currentTimeMillis(), null, 10000);
+                if (r.ok()) {
+                    boolean logged = r.json.optBoolean("muse_logged_in") || r.json.optBoolean("has_session");
+                    Api.prefs(this).edit().putBoolean("muse_logged_in", logged).apply();
+                    ui.post(this::refreshLoginUi);
+                }
+            } catch (Exception ignored) {}
+        });
     }
 
     private void toggleService() {
@@ -366,7 +423,7 @@ public class MainActivity extends Activity {
                         saveAccount(name, r.json);
                         toast("admin".equals(r.json.optString("role"))
                                 ? "注册成功，你是管理员，管理后台已出现" : "注册成功");
-                        refreshStatus();
+                        refreshStatus(); if (Api.isAdmin(this)) loadAdminUsers(true);
                     } else toast("注册失败：" + r.error());
                 });
             } catch (Exception e) { ui.post(() -> toast("连不上服务器")); }
@@ -382,7 +439,7 @@ public class MainActivity extends Activity {
                 JSONObject body = new JSONObject().put("name", name).put("password", pw);
                 Api.Result r = Api.request(this, "POST", "/api/login", body, 15000);
                 ui.post(() -> {
-                    if (r.ok()) { saveAccount(name, r.json); toast("登录成功"); refreshStatus(); }
+                    if (r.ok()) { saveAccount(name, r.json); toast("登录成功"); refreshStatus(); if (Api.isAdmin(this)) loadAdminUsers(true); }
                     else toast("登录失败：" + r.error());
                 });
             } catch (Exception e) { ui.post(() -> toast("连不上服务器")); }
@@ -405,7 +462,7 @@ public class MainActivity extends Activity {
             try {
                 JSONObject body = new JSONObject().put("cookie", cookie);
                 Api.Result r = Api.request(this, "POST", "/api/session/cookie", body, 30000);
-                ui.post(() -> toast(r.ok() ? "会话已上传，服务器开始监听审批" : "上传失败：" + r.error()));
+                ui.post(() -> { toast(r.ok() ? "会话已上传，服务器开始监听审批" : "上传失败：" + r.error()); if (r.ok()) { Api.prefs(this).edit().putBoolean("muse_logged_in", true).apply(); refreshLoginUi(); if (Api.isAdmin(this)) loadAdminUsers(true); } });
             } catch (Exception e) { ui.post(() -> toast("连不上服务器")); }
         });
     }
@@ -418,16 +475,16 @@ public class MainActivity extends Activity {
                 .setPositiveButton("确认取消", (d, w) -> bg(() -> {
                     try {
                         Api.Result r = Api.request(this, "POST", "/api/session/logout", new JSONObject().put("confirm", true), 15000);
-                        ui.post(() -> toast(r.ok() ? "已取消登录，服务器会话已删除" : "失败：" + r.error()));
+                        ui.post(() -> { toast(r.ok() ? "已取消登录，服务器会话已删除" : "失败：" + r.error()); if (r.ok()) { Api.prefs(this).edit().putBoolean("muse_logged_in", false).apply(); refreshLoginUi(); if (Api.isAdmin(this)) loadAdminUsers(true); } });
                     } catch (Exception e) { ui.post(() -> toast("连不上服务器")); }
                 })).show();
     }
 
-    private void loadAdminUsers() {
-        adminList.setText("加载中…");
+    private void loadAdminUsers(boolean silent) {
+        if (!silent) adminList.setText("加载中…");
         bg(() -> {
             try {
-                Api.Result r = Api.request(this, "GET", "/api/admin/users", null, 15000);
+                Api.Result r = Api.request(this, "GET", "/api/admin/users?t=" + System.currentTimeMillis(), null, 15000);
                 ui.post(() -> {
                     if (!r.ok()) { adminList.setText("加载失败：" + r.error()); return; }
                     JSONArray users = r.json.optJSONArray("users");
@@ -439,13 +496,14 @@ public class MainActivity extends Activity {
                         sb.append(u.optBoolean("online") ? "🟢 " : "⚪ ")
                           .append(u.optString("name"))
                           .append("admin".equals(u.optString("role")) ? "（管理员）" : "")
-                          .append(u.optBoolean("has_session") ? " · 已登录 Muse" : " · 未登录 Muse")
+                          .append((u.optBoolean("muse_logged_in") || u.optBoolean("has_session")) ? " · 已登录 Muse" : " · 未登录 Muse")
                           .append(" · 审批 ").append(u.optInt("approval_count")).append(" 次");
                         long seen = u.optLong("last_seen", 0);
                         if (seen > 0) sb.append(" · 最近 ").append(fmt.format(new Date(seen * 1000)));
                         sb.append("\n");
                     }
                     adminList.setText(sb.length() == 0 ? "暂无用户" : sb.toString().trim());
+                    adminUpdated.setText("每 5 秒自动刷新 · 最后刷新 " + new SimpleDateFormat("HH:mm:ss", Locale.CHINA).format(new Date()));
                 });
             } catch (Exception e) { ui.post(() -> adminList.setText("连不上服务器")); }
         });
@@ -528,27 +586,27 @@ public class MainActivity extends Activity {
                 PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
     }
 
-    /** 一键更新：App 内下载 APK 后用 PackageInstaller 直接调系统安装确认。 */
-    private void downloadAndInstall(String apkUrl) {
-        // 未知来源权限检查
+    /** 一键更新：多线程下载（4 线程分片）+ App 内进度条，下载完调系统安装确认。 */
+    private void downloadAndInstall(String apkUrl, ProgressBar bar, TextView status, AlertDialog dialog) {
         if (Build.VERSION.SDK_INT >= 26 && !getPackageManager().canRequestPackageInstalls()) {
             toast("请先允许本 App 安装未知应用");
             startActivity(new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
                     Uri.parse("package:" + getPackageName())));
             return;
         }
-        toast("正在下载更新…");
+        bar.setVisibility(View.VISIBLE); status.setVisibility(View.VISIBLE);
+        status.setText("正在连接…");
+        long t0 = System.currentTimeMillis();
         bg(() -> {
             try {
-                HttpURLConnection c = (HttpURLConnection) new URL(apkUrl).openConnection();
-                c.setConnectTimeout(10000); c.setReadTimeout(30000);
-                byte[] data;
-                try (java.io.InputStream in = c.getInputStream();
-                     java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream()) {
-                    byte[] buf = new byte[16384]; int n;
-                    while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
-                    data = out.toByteArray();
-                }
+                byte[] data = downloadMulti(apkUrl, (done, total) -> ui.post(() -> {
+                    int pct = total > 0 ? (int) (done * 100 / total) : 0;
+                    bar.setProgress(pct);
+                    double sec = Math.max(0.1, (System.currentTimeMillis() - t0) / 1000.0);
+                    status.setText("下载中 " + pct + "% · " + (done / 1024) + "/" + (total / 1024)
+                            + " KB · " + String.format(Locale.CHINA, "%.0f", done / 1024 / sec) + " KB/s");
+                }));
+                ui.post(() -> status.setText("下载完成，正在打开安装确认…"));
                 PackageInstaller pi = getPackageManager().getPackageInstaller();
                 PackageInstaller.SessionParams params = new PackageInstaller.SessionParams(
                         PackageInstaller.SessionParams.MODE_FULL_INSTALL);
@@ -557,15 +615,63 @@ public class MainActivity extends Activity {
                     try (java.io.OutputStream out = session.openWrite("update.apk", 0, data.length)) {
                         out.write(data); session.fsync(out);
                     }
-                    Intent status = new Intent(this, InstallReceiver.class);
-                    PendingIntent pi2 = PendingIntent.getBroadcast(this, sessionId, status,
+                    Intent st = new Intent(this, InstallReceiver.class);
+                    PendingIntent pi2 = PendingIntent.getBroadcast(this, sessionId, st,
                             PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_MUTABLE);
                     session.commit(pi2.getIntentSender());
                 }
+                ui.post(dialog::dismiss);
             } catch (Exception e) {
-                ui.post(() -> toast("更新下载失败：" + e.getMessage()));
+                ui.post(() -> status.setText("更新下载失败：" + e.getMessage()));
             }
         });
+    }
+
+    private interface ProgressCb { void on(long done, long total); }
+
+    /** 4 线程 Range 分片下载；服务器不支持 Range 时自动单线程。 */
+    private byte[] downloadMulti(String url, ProgressCb cb) throws Exception {
+        HttpURLConnection head = (HttpURLConnection) new URL(url).openConnection();
+        head.setRequestMethod("HEAD"); head.setConnectTimeout(10000); head.setReadTimeout(15000);
+        long total = head.getContentLengthLong();
+        boolean ranges = "bytes".equalsIgnoreCase(head.getHeaderField("Accept-Ranges"));
+        head.disconnect();
+        if (total <= 0 || !ranges || total < 256 * 1024) {
+            HttpURLConnection c = (HttpURLConnection) new URL(url).openConnection();
+            c.setConnectTimeout(10000); c.setReadTimeout(30000);
+            try (java.io.InputStream in = c.getInputStream();
+                 java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream()) {
+                byte[] buf = new byte[16384]; int n; long done = 0;
+                while ((n = in.read(buf)) > 0) { out.write(buf, 0, n); done += n; cb.on(done, Math.max(total, done)); }
+                return out.toByteArray();
+            }
+        }
+        int threads = 4;
+        byte[][] parts = new byte[threads][];
+        java.util.concurrent.atomic.AtomicLong done = new java.util.concurrent.atomic.AtomicLong();
+        java.util.concurrent.ExecutorService pool = java.util.concurrent.Executors.newFixedThreadPool(threads);
+        java.util.List<java.util.concurrent.Future<?>> futs = new java.util.ArrayList<>();
+        long chunk = (total + threads - 1) / threads;
+        for (int i = 0; i < threads; i++) {
+            final int idx = i; final long from = i * chunk; final long to = Math.min(total - 1, from + chunk - 1);
+            futs.add(pool.submit(() -> {
+                HttpURLConnection c = (HttpURLConnection) new URL(url).openConnection();
+                c.setConnectTimeout(10000); c.setReadTimeout(30000);
+                c.setRequestProperty("Range", "bytes=" + from + "-" + to);
+                try (java.io.InputStream in = c.getInputStream();
+                     java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream()) {
+                    byte[] buf = new byte[16384]; int n;
+                    while ((n = in.read(buf)) > 0) { out.write(buf, 0, n); cb.on(done.addAndGet(n), total); }
+                    parts[idx] = out.toByteArray();
+                } catch (Exception e) { throw new RuntimeException(e); }
+                return null;
+            }));
+        }
+        pool.shutdown();
+        for (java.util.concurrent.Future<?> f : futs) f.get();
+        java.io.ByteArrayOutputStream all = new java.io.ByteArrayOutputStream((int) total);
+        for (byte[] part : parts) all.write(part);
+        return all.toByteArray();
     }
 
     private void checkUpdate(boolean manual) {
@@ -582,13 +688,42 @@ public class MainActivity extends Activity {
                 int code = j.optInt("versionCode", 0);
                 ui.post(() -> {
                     if (code > VERSION_CODE) {
-                        new AlertDialog.Builder(this)
-                                .setIcon(R.mipmap.ic_launcher)
-                                .setTitle("发现新版本 " + j.optString("versionName"))
-                                .setMessage(j.optString("notes", ""))
-                                .setNegativeButton("稍后", null)
-                                .setPositiveButton("一键更新", (d, w) -> downloadAndInstall(j.optString("apk")))
-                                .show();
+                        LinearLayout box = new LinearLayout(this);
+                        box.setOrientation(LinearLayout.VERTICAL);
+                        box.setPadding(dp(24), dp(22), dp(24), dp(18));
+                        LinearLayout head = new LinearLayout(this);
+                        head.setOrientation(LinearLayout.HORIZONTAL); head.setGravity(Gravity.CENTER_VERTICAL);
+                        ImageView iv = new ImageView(this);
+                        iv.setImageResource(R.mipmap.ic_launcher);
+                        head.addView(iv, lp(dp(52), dp(52)));
+                        LinearLayout tt = new LinearLayout(this);
+                        tt.setOrientation(LinearLayout.VERTICAL); tt.setPadding(dp(14), 0, 0, 0);
+                        tt.addView(text("发现新版本", 18, cText, true));
+                        TextView ver = text("v" + VERSION_NAME + " → v" + j.optString("versionName"), 13, cAccent, true);
+                        ver.setBackground(round(cChip, 999)); ver.setPadding(dp(10), dp(3), dp(10), dp(3));
+                        tt.addView(ver, lpM(6, 0));
+                        head.addView(tt); box.addView(head);
+                        TextView notes = text(j.optString("notes", ""), 14, cSub, false);
+                        notes.setPadding(0, dp(16), 0, dp(6)); box.addView(notes);
+                        ProgressBar bar = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
+                        bar.setMax(100); bar.setVisibility(View.GONE);
+                        box.addView(bar, lpM(10, 4));
+                        TextView status = text("", 13, cSub, false);
+                        status.setVisibility(View.GONE); box.addView(status);
+                        AlertDialog dialog = new AlertDialog.Builder(this).setView(box).create();
+                        LinearLayout btns = new LinearLayout(this);
+                        btns.setOrientation(LinearLayout.HORIZONTAL); btns.setPadding(0, dp(16), 0, 0);
+                        TextView later = capsuleBtn("稍后", false, v -> dialog.dismiss());
+                        TextView now = capsuleBtn("一键更新", true,
+                                v -> downloadAndInstall(j.optString("apk"), bar, status, dialog));
+                        btns.addView(later, lp(0, ViewGroup.LayoutParams.WRAP_CONTENT));
+                        ((LinearLayout.LayoutParams) later.getLayoutParams()).weight = 1;
+                        LinearLayout.LayoutParams lpB = lp(0, ViewGroup.LayoutParams.WRAP_CONTENT);
+                        lpB.weight = 1; lpB.leftMargin = dp(10); btns.addView(now, lpB);
+                        box.addView(btns);
+                        dialog.show();
+                        if (dialog.getWindow() != null)
+                            dialog.getWindow().setBackgroundDrawable(round(cCard, 24));
                     } else if (manual) toast("已是最新版本");
                 });
             } catch (Exception e) { if (manual) ui.post(() -> toast("检查更新失败")); }

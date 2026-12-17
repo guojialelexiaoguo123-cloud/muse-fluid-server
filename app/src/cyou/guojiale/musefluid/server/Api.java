@@ -44,6 +44,8 @@ public class Api {
         conn.setConnectTimeout(10000);
         conn.setReadTimeout(timeoutMs);
         conn.setRequestProperty("Accept", "application/json");
+        conn.setUseCaches(false);
+        conn.setRequestProperty("Cache-Control", "no-cache");
         String key = apiKey(c);
         if (!key.isEmpty()) conn.setRequestProperty("X-API-Key", key);
         if (body != null) {
