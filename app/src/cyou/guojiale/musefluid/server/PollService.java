@@ -34,6 +34,7 @@ public class PollService extends Service {
     private PowerManager.WakeLock wake;
     private String currentId = "", currentSummary = "";
     private final Handler ui = new Handler(Looper.getMainLooper());
+    private Runnable collapseTask; // 30s 未点击自动收起胶囊
 
     private final BroadcastReceiver receiver = new BroadcastReceiver() {
         @Override public void onReceive(Context c, Intent i) {
@@ -186,8 +187,18 @@ public class PollService extends Service {
                 PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
     }
 
-    /** 与本地版相同：不用 CATEGORY_CALL，避免 ColorOS 通话模板吞按钮。 */
+    /** 与本地版相同：不用 CATEGORY_CALL，避免 ColorOS 通话模板吞按钮。
+     *  30 秒未点击自动收起胶囊：同 ID 重发非 promoted 普通通知，按钮保留可处理。 */
     public void postApproval(String summary, String shortText) {
+        getSystemService(NotificationManager.class)
+                .notify(NID_APPROVAL, buildApproval(summary, shortText, true));
+        if (collapseTask != null) ui.removeCallbacks(collapseTask);
+        collapseTask = () -> getSystemService(NotificationManager.class)
+                .notify(NID_APPROVAL, buildApproval(summary, shortText, false));
+        ui.postDelayed(collapseTask, 30_000L);
+    }
+
+    private Notification buildApproval(String summary, String shortText, boolean promoted) {
         String title = summary.length() > 28 ? summary.substring(0, 28) : summary;
         Notification.Builder b = new Notification.Builder(this, CH_APPROVAL)
                 .setSmallIcon(R.drawable.ic_shield)
@@ -198,7 +209,7 @@ public class PollService extends Service {
                         .setSummaryText("点下方按钮批准或拒绝"))
                 .setContentIntent(openApp())
                 .setOngoing(true).setAutoCancel(false)
-                .setOnlyAlertOnce(false).setWhen(System.currentTimeMillis()).setShowWhen(true)
+                .setOnlyAlertOnce(!promoted).setWhen(System.currentTimeMillis()).setShowWhen(true)
                 .setCategory(Notification.CATEGORY_STATUS)
                 .setVisibility(Notification.VISIBILITY_PUBLIC)
                 .addAction(new Notification.Action.Builder(
@@ -207,16 +218,17 @@ public class PollService extends Service {
                 .addAction(new Notification.Action.Builder(
                         Icon.createWithResource(this, R.drawable.ic_close), "拒绝",
                         actionIntent(ACTION_DENY, 12)).build());
-        if (Build.VERSION.SDK_INT >= 36) {
+        if (promoted && Build.VERSION.SDK_INT >= 36) {
             try {
                 b.setRequestPromotedOngoing(true);
                 b.setShortCriticalText(shortText == null || shortText.isEmpty() ? "待批准" : shortText);
             } catch (Throwable ignored) {}
         }
-        getSystemService(NotificationManager.class).notify(NID_APPROVAL, b.build());
+        return b.build();
     }
 
     private void decide(String decision) {
+        if (collapseTask != null) ui.removeCallbacks(collapseTask);
         final String id = currentId;
         new Thread(() -> {
             String result;

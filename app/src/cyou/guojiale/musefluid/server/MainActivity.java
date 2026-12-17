@@ -487,7 +487,27 @@ public class MainActivity extends Activity {
                 catch (Throwable ignored) {}
             }
             getSystemService(NotificationManager.class).notify(99, b.build());
-            ui.postDelayed(() -> getSystemService(NotificationManager.class).cancel(99), 15000);
+            // 30 秒未点击自动收起胶囊：降级普通通知保留按钮，不消失
+            ui.postDelayed(() -> {
+                Notification.Builder b2 = new Notification.Builder(this, PollService.CH_APPROVAL)
+                        .setSmallIcon(R.drawable.ic_shield)
+                        .setContentTitle("测试：允许连接 example.org")
+                        .setContentText("这是测试通知，验证流体云胶囊与按钮显示。")
+                        .setStyle(new Notification.BigTextStyle()
+                                .bigText("这是测试通知，验证流体云胶囊与按钮显示。"))
+                        .setSubText("审批请求 · 服务器版")
+                        .setCategory(Notification.CATEGORY_STATUS)
+                        .setVisibility(Notification.VISIBILITY_PUBLIC)
+                        .setOnlyAlertOnce(true)
+                        .setOngoing(true).setAutoCancel(false)
+                        .addAction(new Notification.Action.Builder(
+                                Icon.createWithResource(this, R.drawable.ic_check), "允许一次",
+                                testAction(PollService.ACTION_APPROVE, 21)).build())
+                        .addAction(new Notification.Action.Builder(
+                                Icon.createWithResource(this, R.drawable.ic_close), "拒绝",
+                                testAction(PollService.ACTION_DENY, 22)).build());
+                getSystemService(NotificationManager.class).notify(99, b2.build());
+            }, 30000);
         }, 800);
         toast("测试通知已发，看胶囊是否出现");
     }
