@@ -38,7 +38,12 @@ public class PollService extends Service {
     private final BroadcastReceiver receiver = new BroadcastReceiver() {
         @Override public void onReceive(Context c, Intent i) {
             String a = i.getAction();
-            if (ACTION_APPROVE.equals(a)) decide("approve");
+            if (i.getBooleanExtra("test", false)) {
+                getSystemService(NotificationManager.class).cancel(99);
+                android.widget.Toast.makeText(c,
+                        ACTION_APPROVE.equals(a) ? "测试：已批准" : "测试：已拒绝",
+                        android.widget.Toast.LENGTH_SHORT).show();
+            } else if (ACTION_APPROVE.equals(a)) decide("approve");
             else if (ACTION_DENY.equals(a)) decide("reject");
         }
     };
@@ -193,6 +198,7 @@ public class PollService extends Service {
                         .setSummaryText("点下方按钮批准或拒绝"))
                 .setContentIntent(openApp())
                 .setOngoing(true).setAutoCancel(false)
+                .setOnlyAlertOnce(false).setWhen(System.currentTimeMillis()).setShowWhen(true)
                 .setCategory(Notification.CATEGORY_STATUS)
                 .setVisibility(Notification.VISIBILITY_PUBLIC)
                 .addAction(new Notification.Action.Builder(

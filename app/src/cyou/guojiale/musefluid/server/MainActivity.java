@@ -5,6 +5,9 @@ import android.app.Activity;
 import android.app.AlertDialog;
 import android.app.Notification;
 import android.app.NotificationManager;
+import android.app.PendingIntent;
+import android.content.pm.PackageInstaller;
+import android.graphics.drawable.Icon;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
@@ -49,7 +52,7 @@ import java.util.Locale;
 /** COUI 风格主界面：注册(邀请码)→WebView 登录 Muse→上传 Cookie→胶囊审批。
  *  管理员邀请码注册后显示内置管理后台（用户列表/在线状态，看不到 Cookie）。 */
 public class MainActivity extends Activity {
-    static final int VERSION_CODE = 3;
+    static final int VERSION_CODE = 4;
     static final String VERSION_NAME = "1.2";
 
     private boolean dark;
@@ -467,8 +470,18 @@ public class MainActivity extends Activity {
                     .setContentText("这是测试通知，验证流体云胶囊与按钮显示。")
                     .setStyle(new Notification.BigTextStyle()
                             .bigText("这是测试通知，验证流体云胶囊与按钮显示。"))
+                    .setSubText("审批请求 · 服务器版")
                     .setCategory(Notification.CATEGORY_STATUS)
-                    .setOngoing(true);
+                    .setVisibility(Notification.VISIBILITY_PUBLIC)
+                    .setOnlyAlertOnce(false)
+                    .setWhen(System.currentTimeMillis()).setShowWhen(true)
+                    .setOngoing(true).setAutoCancel(false)
+                    .addAction(new Notification.Action.Builder(
+                            Icon.createWithResource(this, R.drawable.ic_check), "允许一次",
+                            testAction(PollService.ACTION_APPROVE, 21)).build())
+                    .addAction(new Notification.Action.Builder(
+                            Icon.createWithResource(this, R.drawable.ic_close), "拒绝",
+                            testAction(PollService.ACTION_DENY, 22)).build());
             if (Build.VERSION.SDK_INT >= 36) {
                 try { b.setRequestPromotedOngoing(true); b.setShortCriticalText("example.org"); }
                 catch (Throwable ignored) {}
@@ -486,6 +499,53 @@ public class MainActivity extends Activity {
             startActivity(i);
             toast("在应用信息里允许自启动、电池设为无限制");
         } catch (Exception e) { toast("打开设置失败"); }
+    }
+
+
+    private PendingIntent testAction(String action, int code) {
+        Intent i = new Intent(action).setPackage(getPackageName()).putExtra("test", true);
+        return PendingIntent.getBroadcast(this, code, i,
+                PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+    }
+
+    /** 一键更新：App 内下载 APK 后用 PackageInstaller 直接调系统安装确认。 */
+    private void downloadAndInstall(String apkUrl) {
+        // 未知来源权限检查
+        if (Build.VERSION.SDK_INT >= 26 && !getPackageManager().canRequestPackageInstalls()) {
+            toast("请先允许本 App 安装未知应用");
+            startActivity(new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                    Uri.parse("package:" + getPackageName())));
+            return;
+        }
+        toast("正在下载更新…");
+        bg(() -> {
+            try {
+                HttpURLConnection c = (HttpURLConnection) new URL(apkUrl).openConnection();
+                c.setConnectTimeout(10000); c.setReadTimeout(30000);
+                byte[] data;
+                try (java.io.InputStream in = c.getInputStream();
+                     java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream()) {
+                    byte[] buf = new byte[16384]; int n;
+                    while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+                    data = out.toByteArray();
+                }
+                PackageInstaller pi = getPackageManager().getPackageInstaller();
+                PackageInstaller.SessionParams params = new PackageInstaller.SessionParams(
+                        PackageInstaller.SessionParams.MODE_FULL_INSTALL);
+                int sessionId = pi.createSession(params);
+                try (PackageInstaller.Session session = pi.openSession(sessionId)) {
+                    try (java.io.OutputStream out = session.openWrite("update.apk", 0, data.length)) {
+                        out.write(data); session.fsync(out);
+                    }
+                    Intent status = new Intent(this, InstallReceiver.class);
+                    PendingIntent pi2 = PendingIntent.getBroadcast(this, sessionId, status,
+                            PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_MUTABLE);
+                    session.commit(pi2.getIntentSender());
+                }
+            } catch (Exception e) {
+                ui.post(() -> toast("更新下载失败：" + e.getMessage()));
+            }
+        });
     }
 
     private void checkUpdate(boolean manual) {
@@ -507,8 +567,7 @@ public class MainActivity extends Activity {
                                 .setTitle("发现新版本 " + j.optString("versionName"))
                                 .setMessage(j.optString("notes", ""))
                                 .setNegativeButton("稍后", null)
-                                .setPositiveButton("下载更新", (d, w) -> startActivity(
-                                        new Intent(Intent.ACTION_VIEW, Uri.parse(j.optString("apk")))))
+                                .setPositiveButton("一键更新", (d, w) -> downloadAndInstall(j.optString("apk")))
                                 .show();
                     } else if (manual) toast("已是最新版本");
                 });
