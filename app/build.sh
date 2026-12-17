@@ -14,7 +14,7 @@ OUT=build; rm -rf "$OUT"; mkdir -p "$OUT/gen" "$OUT/classes" "$OUT/dex"
 find src "$OUT/gen" -name '*.java' > "$OUT/sources.txt"
 javac -encoding UTF-8 -source 17 -target 17 -classpath "$JAR" -d "$OUT/classes" @"$OUT/sources.txt"
 "$BT/d8" --lib "$JAR" --output "$OUT/dex" $(find "$OUT/classes" -name '*.class')
-cd "$OUT" && zip -q app-unsigned.apk dex/classes.dex && cd ..
+(cd "$OUT/dex" && zip -q ../app-unsigned.apk classes.dex)
 "$BT/zipalign" -f 4 "$OUT/app-unsigned.apk" "$OUT/app-aligned.apk"
 if [ -f release.keystore ]; then
   "$BT/apksigner" sign --ks release.keystore --ks-pass pass:"${KEYSTORE_PASS:-musefluid2026}" \
