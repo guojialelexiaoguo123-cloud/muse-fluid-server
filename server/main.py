@@ -9,6 +9,7 @@ from cryptography.fernet import Fernet
 PORT = int(os.environ.get("PORT", "18310"))
 ADMIN_TOKEN = os.environ.get("ADMIN_TOKEN", "")
 INVITE_CODES = set(filter(None, os.environ.get("INVITE_CODES", "").split(",")))
+ADMIN_INVITE_CODES = set(filter(None, os.environ.get("ADMIN_INVITE_CODES", "").split(",")))
 _key = os.environ.get("COOKIE_ENCRYPTION_KEY", "")
 FERNET = Fernet(_key.encode()) if _key else None
 DB = os.path.join(os.path.dirname(__file__), "data.db")
@@ -16,12 +17,28 @@ _lock = threading.Lock()
 _approvals = {}   # user_id -> [approval dict]
 _waiters = {}     # user_id -> threading.Event
 
+def _on_approval(user_id, summary, short):
+    item = {"id": secrets.token_hex(6), "summary": summary, "short": short, "ts": time.time()}
+    with _lock:
+        _approvals.setdefault(user_id, []).append(item)
+    ev = _waiters.get(user_id)
+    if ev: ev.set()
+
+try:
+    from watcher import Watcher
+    WATCHER = Watcher(_on_approval)
+except Exception as _e:
+    print("watcher unavailable:", _e); WATCHER = None
+
 def db():
     c = sqlite3.connect(DB); c.row_factory = sqlite3.Row
     c.execute("""CREATE TABLE IF NOT EXISTS users(
         id INTEGER PRIMARY KEY, name TEXT UNIQUE, pass_hash TEXT, api_key_hash TEXT,
         cookie_enc BLOB, created_at REAL, last_login REAL, last_seen REAL,
-        approval_count INTEGER DEFAULT 0)""")
+        approval_count INTEGER DEFAULT 0, role TEXT DEFAULT 'user')""")
+    cols = [r[1] for r in c.execute("PRAGMA table_info(users)")]
+    if "role" not in cols:
+        c.execute("ALTER TABLE users ADD COLUMN role TEXT DEFAULT 'user'")
     return c
 
 def hash_secret(s): return hashlib.sha256(s.encode()).hexdigest()
@@ -49,11 +66,19 @@ class H(BaseHTTPRequestHandler):
         if u.path in ("/", "/index.html"): return self.site_page()
         if u.path == "/admin": return self.admin_page()
         if u.path == "/api/admin/users":
-            if not ADMIN_TOKEN or not hmac.compare_digest(self.headers.get("X-Admin-Token",""), ADMIN_TOKEN):
+            token_ok = bool(ADMIN_TOKEN) and hmac.compare_digest(self.headers.get("X-Admin-Token",""), ADMIN_TOKEN)
+            caller = self.auth_user()
+            role_ok = bool(caller) and (caller["role"] or "user") == "admin"
+            if not token_ok and not role_ok:
                 return self.send_json(403, {"error": "forbidden"})
-            c = db(); rows = c.execute("SELECT id,name,created_at,last_login,last_seen,approval_count,(cookie_enc IS NOT NULL) AS has_session FROM users").fetchall(); c.close()
+            c = db(); rows = c.execute("SELECT id,name,role,created_at,last_login,last_seen,approval_count,(cookie_enc IS NOT NULL) AS has_session FROM users").fetchall(); c.close()
             now = time.time()
             return self.send_json(200, {"users": [dict(r, online=bool(r["last_seen"] and now-r["last_seen"]<90)) for r in rows]})
+        if u.path == "/api/me":
+            user = self.auth_user()
+            if not user: return self.send_json(401, {"error": "unauthorized"})
+            return self.send_json(200, {"name": user["name"], "role": user["role"] or "user",
+                                        "has_session": user["cookie_enc"] is not None})
         if u.path == "/api/approvals/poll":
             user = self.auth_user()
             if not user: return self.send_json(401, {"error": "unauthorized"})
@@ -66,16 +91,18 @@ class H(BaseHTTPRequestHandler):
     def do_POST(self):
         u = urlparse(self.path); data = self.body_json()
         if u.path == "/api/register":
-            if INVITE_CODES and data.get("invite") not in INVITE_CODES:
-                return self.send_json(403, {"error": "invite required"})
+            invite = data.get("invite", "")
+            if invite in ADMIN_INVITE_CODES: role = "admin"
+            elif invite in INVITE_CODES or not (INVITE_CODES or ADMIN_INVITE_CODES): role = "user"
+            else: return self.send_json(403, {"error": "invite required"})
             name, pw = data.get("name","").strip(), data.get("password","")
             if len(name) < 2 or len(pw) < 8: return self.send_json(400, {"error": "name/password too short"})
             api_key = secrets.token_urlsafe(32)
             try:
-                c = db(); c.execute("INSERT INTO users(name,pass_hash,api_key_hash,created_at) VALUES(?,?,?,?)",
-                    (name, hash_pass(pw), hash_secret(api_key), time.time())); c.commit(); c.close()
+                c = db(); c.execute("INSERT INTO users(name,pass_hash,api_key_hash,created_at,role) VALUES(?,?,?,?,?)",
+                    (name, hash_pass(pw), hash_secret(api_key), time.time(), role)); c.commit(); c.close()
             except sqlite3.IntegrityError: return self.send_json(409, {"error": "name taken"})
-            return self.send_json(200, {"api_key": api_key})
+            return self.send_json(200, {"api_key": api_key, "role": role, "name": name})
         if u.path == "/api/login":
             c = db(); row = c.execute("SELECT * FROM users WHERE name=?", (data.get("name",""),)).fetchone()
             if not row: c.close(); return self.send_json(401, {"error": "bad credentials"})
@@ -85,7 +112,7 @@ class H(BaseHTTPRequestHandler):
             api_key = secrets.token_urlsafe(32)
             c.execute("UPDATE users SET api_key_hash=?,last_login=?,last_seen=? WHERE id=?",
                       (hash_secret(api_key), time.time(), time.time(), row["id"])); c.commit(); c.close()
-            return self.send_json(200, {"api_key": api_key})
+            return self.send_json(200, {"api_key": api_key, "role": row["role"] or "user", "name": row["name"]})
         user = self.auth_user()
         if not user: return self.send_json(401, {"error": "unauthorized"})
         if u.path == "/api/session/cookie":
@@ -94,14 +121,26 @@ class H(BaseHTTPRequestHandler):
             if not cookie: return self.send_json(400, {"error": "empty cookie"})
             c = db(); c.execute("UPDATE users SET cookie_enc=?,last_login=? WHERE id=?",
                                  (FERNET.encrypt(cookie.encode()), time.time(), user["id"])); c.commit(); c.close()
-            return self.send_json(200, {"ok": True, "note": "cookie encrypted at rest; watcher will attach"})
+            note = "cookie encrypted at rest"
+            if WATCHER:
+                try: WATCHER.attach(user["id"], cookie); note = "watcher attached"
+                except Exception as e: return self.send_json(500, {"error": f"watcher attach failed: {e}"})
+            return self.send_json(200, {"ok": True, "note": note})
         if u.path == "/api/session/logout":
             c = db(); c.execute("UPDATE users SET cookie_enc=NULL WHERE id=?", (user["id"],)); c.commit(); c.close()
             with _lock: _approvals.pop(user["id"], None)
+            if WATCHER: WATCHER.detach(user["id"])
             return self.send_json(200, {"ok": True, "note": "server session deleted"})
         if u.path == "/api/approvals/decide":
-            # 原型：记录决定，watcher 注入点击后回执；此处直接回 ok 占位
-            return self.send_json(200, {"ok": True, "id": data.get("id"), "decision": data.get("decision")})
+            decision = data.get("decision")
+            if decision not in ("approve", "reject"):
+                return self.send_json(400, {"error": "decision must be approve/reject"})
+            if not WATCHER: return self.send_json(500, {"error": "watcher unavailable"})
+            ok, note = WATCHER.decide(user["id"], decision)
+            if ok:
+                c = db(); c.execute("UPDATE users SET approval_count=approval_count+1 WHERE id=?", (user["id"],)); c.commit(); c.close()
+            return self.send_json(200 if ok else 409, {"ok": ok, "id": data.get("id"),
+                                                       "decision": decision, "note": note})
         return self.send_json(404, {"error": "not found"})
     def site_page(self):
         p = os.path.join(os.path.dirname(__file__), "..", "web", "index.html")
@@ -131,7 +170,15 @@ button{padding:10px 18px;border:0;border-radius:999px;background:#0A59F7;color:#
 const d=await r.json();list.innerHTML=(d.users||[]).map(u=>`<div class=row><span><span class="dot ${u.online?'on':'off'}"></span>${u.name}</span>
 <span>${u.has_session?'已登录 Muse':'未登录'} · 审批 ${u.approval_count} 次 · 最近 ${u.last_seen?new Date(u.last_seen*1000).toLocaleString():'-'}</span></div>`).join('')||'暂无用户'}</script></html>"""
 
+def _reattach_all():
+    if not WATCHER or not FERNET: return
+    c = db(); rows = c.execute("SELECT id,cookie_enc FROM users WHERE cookie_enc IS NOT NULL").fetchall(); c.close()
+    for r in rows:
+        try: WATCHER.attach(r["id"], FERNET.decrypt(r["cookie_enc"]).decode())
+        except Exception as e: print(f"reattach user {r['id']} failed: {e}", flush=True)
+
 if __name__ == "__main__":
     db().close()
+    threading.Thread(target=_reattach_all, daemon=True).start()
     print(f"listening 127.0.0.1:{PORT}")
     ThreadingHTTPServer((os.environ.get("HOST","127.0.0.1"), PORT), H).serve_forever()

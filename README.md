@@ -18,6 +18,8 @@ Muse 在后台要审批时，不用打开 Muse，直接在 ColorOS 流体云胶�
 ## 功能
 
 - **多用户**：邀请码注册，每用户独立账号、API Key、浏览器会话隔离
+- **管理员邀请码**：用管理员邀请码注册的账号，App 内会出现内置管理后台
+  （用户列表 / 在线状态，仍看不到 Cookie）；普通邀请码注册不显示
 - **隐私**：Muse Cookie 以 Fernet 加密存储，密钥只放服务器环境变量；
   后台**不能查看或导出任何用户 Cookie**；不存 Muse 密码
   （用户在 App 内 WebView 登录后一键上传会话）
@@ -36,8 +38,8 @@ cd muse-fluid-server
 sudo DOMAIN=muse.example.com ./deploy.sh
 ```
 
-脚本自动：装依赖 → 拷贝到 `/opt/muse-fluid-server` → 生成加密密钥 / 管理员令牌 /
-邀请码（写入 `server/.env`，权限 600）→ 写 systemd 服务（MemoryMax 3G）→ 健康检查，
+脚本自动：装依赖（含 Chromium）→ 拷贝到 `/opt/muse-fluid-server` → 生成加密密钥 / 管理员令牌 /
+1 个管理员邀请码 + 4 个普通邀请码（写入 `server/.env`，权限 600）→ 写 systemd 服务（MemoryMax 3G）→ 健康检查，
 并打印 Caddy / Nginx 反代配置示例。把域名 A 记录指到服务器、反代配置加进 Caddyfile
 reload 后，打开 `https://你的域名` 就是介绍页，`/admin` 进后台。
 
@@ -59,7 +61,7 @@ set -a; . ./.env; python3 main.py   # 默认 127.0.0.1:18310
 - `server/watcher.py`：无头 Chromium（CDP）每用户一个隔离 context 监听审批卡，
   抓到摘要推入队列；批准指令注入点击并确认卡片消失
 - `web/index.html`：介绍网站
-- `app/`：Android 客户端说明（COUI 风格，独立包名与签名）
+- `app/`：Android 客户端源码（COUI 风格，独立包名与签名，`app/build.sh` 手工构建）
 - `docs/ARCHITECTURE.md`：架构、安全与内存实测
 
 ## 安全说明
