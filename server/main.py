@@ -134,4 +134,4 @@ const d=await r.json();list.innerHTML=(d.users||[]).map(u=>`<div class=row><span
 if __name__ == "__main__":
     db().close()
     print(f"listening 127.0.0.1:{PORT}")
-    ThreadingHTTPServer(("127.0.0.1", PORT), H).serve_forever()
+    ThreadingHTTPServer((os.environ.get("HOST","127.0.0.1"), PORT), H).serve_forever()
