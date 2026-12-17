@@ -57,7 +57,7 @@ set -a; . ./.env; python3 main.py   # 默认 127.0.0.1:18310
 ## 架构
 
 - `server/main.py`：API 服务（标准库 HTTP + SQLite + cryptography）——注册 / 登录发
-  API Key、Cookie 加密上传、取消登录、审批长轮询、后台管理、介绍网站
+  API Key、Cookie 加密上传、取消登录、审批 SSE 长连接推送（长轮询兜底）、后台管理、介绍网站
 - `server/watcher.py`：无头 Chromium（CDP）每用户一个隔离 context 监听审批卡，
   抓到摘要推入队列；批准指令注入点击并确认卡片消失
 - `web/index.html`：介绍网站

@@ -19,7 +19,7 @@ import android.os.PowerManager;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
-/** 前台服务长轮询服务器审批；抓到推流体云胶囊，按钮批准/拒绝回传服务器注入点击。 */
+/** 前台服务 SSE 长连接收服务器审批推送（断线重连+序号补发，长轮询兜底）；抓到推流体云胶囊。 */
 public class PollService extends Service {
     static final String CH_KEEP = "keep_v1";
     static final String CH_APPROVAL = "approval_v1";
@@ -98,32 +98,79 @@ public class PollService extends Service {
                 .build();
     }
 
+    private final java.util.Set<String> seenIds = java.util.Collections.synchronizedSet(
+            new java.util.HashSet<>());
+    private volatile long lastSeq = 0;
+
+    private void onApproval(JSONObject a) {
+        String id = a.optString("id");
+        if (!id.isEmpty() && !seenIds.add(id)) return; // SSE/轮询/补发去重
+        if (seenIds.size() > 200) seenIds.clear();
+        lastSeq = Math.max(lastSeq, a.optLong("seq", 0));
+        currentId = id;
+        currentSummary = a.optString("summary", "Muse 需要批准");
+        lastEvent = "收到审批 " + new java.text.SimpleDateFormat("HH:mm:ss",
+                java.util.Locale.CHINA).format(new java.util.Date());
+        postApproval(currentSummary, a.optString("short", "待批准"));
+    }
+
     private void pollLoop() {
+        long backoff = 1000;
+        int sseFails = 0;
         while (!stop) {
+            if (!Api.loggedIn(this)) { lastEvent = "未注册/登录"; sleep(5000); continue; }
             try {
-                if (!Api.loggedIn(this)) { lastEvent = "未注册/登录"; sleep(5000); continue; }
-                Api.Result r = Api.request(this, "GET", "/api/approvals/poll", null, 40000);
-                if (r.ok()) {
-                    lastEvent = "监听中 " + new java.text.SimpleDateFormat("HH:mm:ss",
-                            java.util.Locale.CHINA).format(new java.util.Date());
-                    JSONArray arr = r.json.optJSONArray("approvals");
-                    if (arr != null) {
-                        for (int i = 0; i < arr.length(); i++) {
-                            JSONObject a = arr.getJSONObject(i);
-                            currentId = a.optString("id");
-                            currentSummary = a.optString("summary", "Muse 需要批准");
-                            postApproval(currentSummary, a.optString("short", "待批准"));
-                        }
-                    }
-                } else {
-                    lastEvent = "轮询失败 " + r.code;
-                    sleep(5000);
-                }
+                sseOnce();
+                backoff = 1000; sseFails = 0;
             } catch (Exception e) {
-                lastEvent = "连接服务器失败，重试中";
-                sleep(5000);
+                if (stop) break;
+                sseFails++;
+                lastEvent = "长连接断开，重连中";
+                if (sseFails >= 3) { pollOnce(); sseFails = 0; } // 长轮询兜底
+                sleep(backoff);
+                backoff = Math.min(backoff * 2, 30000);
             }
         }
+    }
+
+    /** SSE 长连接：心跳 15s，读超时 45s；带 since 序号断线补发。 */
+    private void sseOnce() throws Exception {
+        java.net.HttpURLConnection conn = (java.net.HttpURLConnection) new java.net.URL(
+                Api.server(this) + "/api/approvals/stream?since=" + lastSeq).openConnection();
+        conn.setConnectTimeout(10000);
+        conn.setReadTimeout(45000);
+        conn.setRequestProperty("Accept", "text/event-stream");
+        conn.setRequestProperty("X-API-Key", Api.apiKey(this));
+        if (lastSeq > 0) conn.setRequestProperty("Last-Event-ID", String.valueOf(lastSeq));
+        int code = conn.getResponseCode();
+        if (code != 200) { conn.disconnect(); throw new java.io.IOException("SSE " + code); }
+        lastEvent = "长连接监听中 " + new java.text.SimpleDateFormat("HH:mm:ss",
+                java.util.Locale.CHINA).format(new java.util.Date());
+        try (java.io.BufferedReader r = new java.io.BufferedReader(new java.io.InputStreamReader(
+                conn.getInputStream(), java.nio.charset.StandardCharsets.UTF_8))) {
+            String line, event = "", data = "";
+            while (!stop && (line = r.readLine()) != null) {
+                if (line.isEmpty()) {
+                    if ("approval".equals(event) && !data.isEmpty())
+                        onApproval(new JSONObject(data));
+                    event = ""; data = "";
+                } else if (line.startsWith("event:")) event = line.substring(6).trim();
+                else if (line.startsWith("data:")) data += line.substring(5).trim();
+                // ": heartbeat" 注释行忽略，仅保活
+            }
+        } finally { conn.disconnect(); }
+        if (!stop) throw new java.io.IOException("stream closed");
+    }
+
+    private void pollOnce() {
+        try {
+            Api.Result r = Api.request(this, "GET", "/api/approvals/poll", null, 40000);
+            if (r.ok()) {
+                JSONArray arr = r.json.optJSONArray("approvals");
+                if (arr != null) for (int i = 0; i < arr.length(); i++)
+                    onApproval(arr.getJSONObject(i));
+            }
+        } catch (Exception ignored) {}
     }
 
     private void sleep(long ms) { try { Thread.sleep(ms); } catch (InterruptedException ignored) {} }

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Muse 流体云服务器版 API 原型：多用户、Cookie 加密、审批长轮询、后台管理。
 仅标准库 + cryptography。生产部署前需接 watcher.py 的 CDP 监听。"""
-import hashlib, hmac, json, os, secrets, sqlite3, threading, time
+import hashlib, hmac, json, os, queue, secrets, sqlite3, threading, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs
 from cryptography.fernet import Fernet
@@ -14,15 +14,28 @@ _key = os.environ.get("COOKIE_ENCRYPTION_KEY", "")
 FERNET = Fernet(_key.encode()) if _key else None
 DB = os.path.join(os.path.dirname(__file__), "data.db")
 _lock = threading.Lock()
-_approvals = {}   # user_id -> [approval dict]
+_approvals = {}   # user_id -> [approval dict]（长轮询兜底）
 _waiters = {}     # user_id -> threading.Event
+_subscribers = {} # user_id -> set[queue.Queue]（SSE 长连接）
+_events = {}      # user_id -> [approval dict] 最近事件，供断线重连补发
+_seq = {}         # user_id -> 最新事件序号
 
 def _on_approval(user_id, summary, short):
-    item = {"id": secrets.token_hex(6), "summary": summary, "short": short, "ts": time.time()}
     with _lock:
+        seq = _seq.get(user_id, 0) + 1
+        _seq[user_id] = seq
+        item = {"id": secrets.token_hex(6), "seq": seq, "summary": summary,
+                "short": short, "ts": time.time()}
         _approvals.setdefault(user_id, []).append(item)
+        hist = _events.setdefault(user_id, [])
+        hist.append(item); del hist[:-50]
+        subs = list(_subscribers.get(user_id, ()))
+    for q in subs:
+        try: q.put_nowait(item)
+        except queue.Full: pass
     ev = _waiters.get(user_id)
     if ev: ev.set()
+    return item
 
 try:
     from watcher import Watcher
@@ -79,6 +92,10 @@ class H(BaseHTTPRequestHandler):
             if not user: return self.send_json(401, {"error": "unauthorized"})
             return self.send_json(200, {"name": user["name"], "role": user["role"] or "user",
                                         "has_session": user["cookie_enc"] is not None})
+        if u.path == "/api/approvals/stream":
+            user = self.auth_user()
+            if not user: return self.send_json(401, {"error": "unauthorized"})
+            return self.sse_stream(user, u)
         if u.path == "/api/approvals/poll":
             user = self.auth_user()
             if not user: return self.send_json(401, {"error": "unauthorized"})
@@ -88,6 +105,45 @@ class H(BaseHTTPRequestHandler):
             with _lock: items = _approvals.pop(user["id"], [])
             return self.send_json(200, {"approvals": items})
         return self.send_json(404, {"error": "not found"})
+    def sse_stream(self, user, u):
+        """SSE 长连接推送：心跳保活、Last-Event-ID/?since= 断线补发。"""
+        uid = user["id"]
+        try: since = int(self.headers.get("Last-Event-ID") or
+                         parse_qs(u.query).get("since", ["0"])[0])
+        except ValueError: since = 0
+        q = queue.Queue(maxsize=100)
+        with _lock:
+            _subscribers.setdefault(uid, set()).add(q)
+            replay = [e for e in _events.get(uid, []) if e["seq"] > since]
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+        self.send_header("Cache-Control", "no-cache")
+        self.send_header("X-Accel-Buffering", "no")
+        self.end_headers()
+        def send(data):
+            self.wfile.write(data.encode()); self.wfile.flush()
+        try:
+            send("retry: 3000\n\n")
+            send(f"event: hello\ndata: {json.dumps({'seq': _seq.get(uid, 0)}, ensure_ascii=False)}\n\n")
+            for e in replay:
+                send(f"id: {e['seq']}\nevent: approval\ndata: {json.dumps(e, ensure_ascii=False)}\n\n")
+            last_seen_touch = 0
+            while True:
+                try:
+                    e = q.get(timeout=15)
+                    send(f"id: {e['seq']}\nevent: approval\ndata: {json.dumps(e, ensure_ascii=False)}\n\n")
+                except queue.Empty:
+                    send(": heartbeat\n\n")
+                if time.time() - last_seen_touch > 30:
+                    last_seen_touch = time.time()
+                    c = db(); c.execute("UPDATE users SET last_seen=? WHERE id=?",
+                                        (last_seen_touch, uid)); c.commit(); c.close()
+        except (BrokenPipeError, ConnectionResetError, OSError):
+            pass
+        finally:
+            with _lock:
+                subs = _subscribers.get(uid, set()); subs.discard(q)
+                if not subs: _subscribers.pop(uid, None)
     def do_POST(self):
         u = urlparse(self.path); data = self.body_json()
         if u.path == "/api/register":

@@ -15,12 +15,12 @@
 
 ## 组件
 1. API 服务（server/main.py）：注册（邀请码）、登录发 API Key、Cookie 上传（加密存）、
-   取消登录（删 Cookie+关 context）、审批长轮询、批准/拒绝回执、后台管理页。
+   取消登录（删 Cookie+关 context）、审批 SSE 长连接推送（长轮询兜底）、批准/拒绝回执、后台管理页。
 2. 浏览器监听（server/watcher.py）：单 Chromium + CDP，每用户独立 context 注入 Cookie，
    MutationObserver 盯审批按钮（data-hatch-approval-primary-action），抓到摘要推入队列；
    收到批准指令注入点击并确认卡片消失。
 3. App（app/）：COUI 风格；填服务器地址+账号登录；WebView 登录 muse.ai 后一键上传 Cookie；
-   前台服务长轮询，审批到→Live Updates 通知→流体云胶囊；取消登录按钮。
+   前台服务 SSE 长连接（心跳保活、断线重连、序号补发），审批到→Live Updates 通知→流体云胶囊；取消登录按钮。
 
 ## 登录方案评估
 - A. App 内 WebView 登录后上传 Cookie（推荐）：不存密码，用户自己输验证码，
