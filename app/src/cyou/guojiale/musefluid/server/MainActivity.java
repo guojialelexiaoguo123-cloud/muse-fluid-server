@@ -54,8 +54,8 @@ import java.util.Locale;
 /** COUI 风格主界面：注册(邀请码)→WebView 登录 Muse→上传 Cookie→胶囊审批。
  *  管理员邀请码注册后显示内置管理后台（用户列表/在线状态，看不到 Cookie）。 */
 public class MainActivity extends Activity {
-    static final int VERSION_CODE = 7;
-    static final String VERSION_NAME = "1.6";
+    static final int VERSION_CODE = 8;
+    static final String VERSION_NAME = "1.7";
 
     private boolean dark;
     private int cBg, cCard, cText, cSub, cDivider, cAccent, cPressed, cChip;
@@ -324,13 +324,13 @@ public class MainActivity extends Activity {
         // 其他
         root.addView(sectionTitle("其他"));
         LinearLayout other = card();
-        other.addView(row("测试胶囊通知", chevron(v -> testNotification())));
+        other.addView(actionRow("测试胶囊通知", v -> testNotification()));
         other.addView(divider());
-        other.addView(row("检查更新", chevron(v -> checkUpdate(true))));
+        other.addView(actionRow("检查更新", v -> checkUpdate(true)));
         other.addView(divider());
-        other.addView(row("保活设置（电池/自启动）", chevron(v -> openKeepAlive())));
+        other.addView(actionRow("保活设置（电池/自启动）", v -> openKeepAlive()));
         other.addView(divider());
-        other.addView(row("账号设置", chevron(v -> { accountSettingsVisible = !accountSettingsVisible; refreshLoginUi(); })));
+        other.addView(actionRow("账号设置", v -> { accountSettingsVisible = !accountSettingsVisible; refreshLoginUi(); }));
         root.addView(other);
         TextView note = text("使用前请在系统设置开启「流体云显示实时通知」，并允许本应用通知。审批出现时胶囊会显示具体站点/动作，点「允许一次」或「拒绝」即可，不用打开 Muse。", 12, cSub, false);
         note.setPadding(dp(16), dp(14), dp(16), 0);
@@ -339,11 +339,16 @@ public class MainActivity extends Activity {
         setContentView(scroll);
     }
 
-    private TextView chevron(View.OnClickListener c) {
-        TextView t = text("›", 22, cSub, false);
-        t.setPadding(dp(16), dp(8), dp(4), dp(8));
-        t.setClickable(true); t.setOnClickListener(c);
-        return t;
+    // 功能行：整行可点，箭头只是装饰
+    private LinearLayout actionRow(String label, View.OnClickListener click) {
+        TextView chev = text("›", 22, cSub, false);
+        chev.setPadding(dp(16), dp(8), dp(4), dp(8));
+        chev.setClickable(false); chev.setFocusable(false);
+        LinearLayout r = row(label, chev);
+        r.setBackground(boundedRipple(cPressed, 0, 12));
+        r.setClickable(true); r.setFocusable(true);
+        r.setOnClickListener(click);
+        return r;
     }
 
     private View buildAdminCard() {
