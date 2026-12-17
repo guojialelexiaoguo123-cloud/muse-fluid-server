@@ -55,6 +55,8 @@ def db():
     cols = [r[1] for r in c.execute("PRAGMA table_info(users)")]
     if "role" not in cols:
         c.execute("ALTER TABLE users ADD COLUMN role TEXT DEFAULT 'user'")
+    if "session_active" not in cols:
+        c.execute("ALTER TABLE users ADD COLUMN session_active INTEGER DEFAULT 0")
     return c
 
 def hash_secret(s): return hashlib.sha256(s.encode()).hexdigest()
@@ -87,7 +89,7 @@ class H(BaseHTTPRequestHandler):
             role_ok = bool(caller) and (caller["role"] or "user") == "admin"
             if not token_ok and not role_ok:
                 return self.send_json(403, {"error": "forbidden"})
-            c = db(); rows = c.execute("SELECT id,name,role,created_at,last_login,last_seen,approval_count,(cookie_enc IS NOT NULL) AS has_session FROM users").fetchall(); c.close()
+            c = db(); rows = c.execute("SELECT id,name,role,created_at,last_login,last_seen,approval_count,(cookie_enc IS NOT NULL OR session_active=1) AS has_session FROM users").fetchall(); c.close()
             now = time.time()
             return self.send_json(200, {"users": [dict(r, has_session=bool(r["has_session"]),
                 muse_logged_in=bool(r["has_session"]),
@@ -96,8 +98,8 @@ class H(BaseHTTPRequestHandler):
             user = self.auth_user()
             if not user: return self.send_json(401, {"error": "unauthorized"})
             return self.send_json(200, {"name": user["name"], "role": user["role"] or "user",
-                                        "has_session": user["cookie_enc"] is not None,
-                                        "muse_logged_in": user["cookie_enc"] is not None})
+                                        "has_session": bool(user["cookie_enc"] is not None or user["session_active"]),
+                                        "muse_logged_in": bool(user["cookie_enc"] is not None or user["session_active"])})
         if u.path == "/api/approvals/stream":
             user = self.auth_user()
             if not user: return self.send_json(401, {"error": "unauthorized"})
@@ -177,6 +179,34 @@ class H(BaseHTTPRequestHandler):
             return self.send_json(200, {"api_key": api_key, "role": row["role"] or "user", "name": row["name"]})
         user = self.auth_user()
         if not user: return self.send_json(401, {"error": "unauthorized"})
+        if u.path == "/api/session/login/start":
+            if not WATCHER: return self.send_json(500, {"error": "watcher unavailable"})
+            try: st = WATCHER.login_start(user["id"])
+            except Exception as e: return self.send_json(500, {"error": str(e)})
+            return self.send_json(200, {"ok": True, "state": "identity",
+                                        "title": st.get("title"), "inputs": st.get("inputs"),
+                                        "buttons": st.get("buttons")})
+        if u.path == "/api/session/login/identity":
+            if not WATCHER: return self.send_json(500, {"error": "watcher unavailable"})
+            identity = (data.get("identity") or "").strip()
+            if not identity: return self.send_json(400, {"error": "identity required"})
+            try: st = WATCHER.login_identity(user["id"], identity)
+            except Exception as e: return self.send_json(500, {"error": str(e)})
+            return self.send_json(200, {"ok": True, "state": "code",
+                                        "title": st.get("title"), "inputs": st.get("inputs"),
+                                        "body": (st.get("body") or "")[:200]})
+        if u.path == "/api/session/login/code":
+            if not WATCHER: return self.send_json(500, {"error": "watcher unavailable"})
+            code = (data.get("code") or "").strip()
+            if not code: return self.send_json(400, {"error": "code required"})
+            try: ok, st = WATCHER.login_code(user["id"], code)
+            except Exception as e: return self.send_json(500, {"error": str(e)})
+            if ok:
+                c = db(); c.execute("UPDATE users SET session_active=1,last_login=? WHERE id=?",
+                                     (time.time(), user["id"])); c.commit(); c.close()
+            return self.send_json(200 if ok else 409,
+                                  {"ok": ok, "state": "done" if ok else "failed",
+                                   "title": st.get("title"), "body": (st.get("body") or "")[:200]})
         if u.path == "/api/session/cookie":
             if not FERNET: return self.send_json(500, {"error": "encryption key not configured"})
             cookie = data.get("cookie","")
@@ -189,9 +219,9 @@ class H(BaseHTTPRequestHandler):
                 except Exception as e: return self.send_json(500, {"error": f"watcher attach failed: {e}"})
             return self.send_json(200, {"ok": True, "note": note, "has_session": True, "muse_logged_in": True})
         if u.path == "/api/session/logout":
-            c = db(); c.execute("UPDATE users SET cookie_enc=NULL WHERE id=?", (user["id"],)); c.commit(); c.close()
+            c = db(); c.execute("UPDATE users SET cookie_enc=NULL,session_active=0 WHERE id=?", (user["id"],)); c.commit(); c.close()
             with _lock: _approvals.pop(user["id"], None)
-            if WATCHER: WATCHER.detach(user["id"])
+            if WATCHER: WATCHER.detach(user["id"], wipe_profile=True)
             return self.send_json(200, {"ok": True, "note": "server session deleted"})
         if u.path == "/api/approvals/decide":
             decision = data.get("decision")
@@ -234,9 +264,12 @@ const d=await r.json();list.innerHTML=(d.users||[]).map(u=>`<div class=row><span
 
 def _reattach_all():
     if not WATCHER or not FERNET: return
-    c = db(); rows = c.execute("SELECT id,cookie_enc FROM users WHERE cookie_enc IS NOT NULL").fetchall(); c.close()
+    c = db(); rows = c.execute(
+        "SELECT id,cookie_enc FROM users WHERE cookie_enc IS NOT NULL OR session_active=1").fetchall(); c.close()
     for r in rows:
-        try: WATCHER.attach(r["id"], FERNET.decrypt(r["cookie_enc"]).decode())
+        try:
+            cookie = FERNET.decrypt(r["cookie_enc"]).decode() if r["cookie_enc"] else None
+            WATCHER.attach(r["id"], cookie)
         except Exception as e: print(f"reattach user {r['id']} failed: {e}", flush=True)
 
 if __name__ == "__main__":

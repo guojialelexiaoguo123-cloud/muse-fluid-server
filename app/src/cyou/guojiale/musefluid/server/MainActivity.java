@@ -54,8 +54,8 @@ import java.util.Locale;
 /** COUI 风格主界面：注册(邀请码)→WebView 登录 Muse→上传 Cookie→胶囊审批。
  *  管理员邀请码注册后显示内置管理后台（用户列表/在线状态，看不到 Cookie）。 */
 public class MainActivity extends Activity {
-    static final int VERSION_CODE = 6;
-    static final String VERSION_NAME = "1.5";
+    static final int VERSION_CODE = 7;
+    static final String VERSION_NAME = "1.6";
 
     private boolean dark;
     private int cBg, cCard, cText, cSub, cDivider, cAccent, cPressed, cChip;
@@ -64,8 +64,10 @@ public class MainActivity extends Activity {
 
     private TextView statusValue, accountValue, museValue, roleBadge, adminList, adminUpdated, webToggle, serviceBtn, uploadBtn, cancelBtn, loggedBanner, reloginBtn, webTip;
     private View webBtnsRow;
-    private View adminCard, dotView;
-    private EditText serverInput, nameInput, passInput, inviteInput;
+    private View adminCard, dotView, accWrap, relayBox;
+    private boolean accountSettingsVisible = false;
+    private EditText serverInput, nameInput, passInput, inviteInput, identityInput, codeInput;
+    private TextView relayStatus;
     private WebView webView;
     private FrameLayout webContainer;
     private boolean webExpanded = false;
@@ -225,8 +227,10 @@ public class MainActivity extends Activity {
         serviceBtn = capsuleBtn("启动监听", true, v -> toggleService());
         root.addView(serviceBtn, lpM(12, 0));
 
-        // 服务器与账号
-        root.addView(sectionTitle("服务器与账号"));
+        // 服务器与账号（登录后隐藏，收进「其他-账号设置」）
+        accWrap = new LinearLayout(this);
+        ((LinearLayout) accWrap).setOrientation(LinearLayout.VERTICAL);
+        ((LinearLayout) accWrap).addView(sectionTitle("服务器与账号"));
         LinearLayout accCard = card();
         serverInput = input("服务器地址", false);
         serverInput.setText(Api.server(this));
@@ -248,12 +252,13 @@ public class MainActivity extends Activity {
         lp2.weight = 1; lp2.leftMargin = dp(10);
         btnRow.addView(login, lp2);
         accCard.addView(btnRow, lpM(0, 12));
-        root.addView(accCard);
+        ((LinearLayout) accWrap).addView(accCard);
+        root.addView(accWrap);
 
         // Muse 登录
         root.addView(sectionTitle("Muse 登录（服务器监听）"));
         LinearLayout webCard = card();
-        webTip = text("在下方网页登录 muse.ai（手机号/邮箱+验证码），登录成功后点「上传会话到服务器」。Cookie 加密存服务器，不存密码；后台看不到你的 Cookie。", 13, cSub, false);
+        webTip = text("在服务器浏览器里登录 Muse：填手机号/邮箱，点「发送验证码」，收到验证码后填入点「登录」。登录凭据只存在服务器上你自己的浏览器里，后台看不到。", 13, cSub, false);
         webTip.setPadding(0, dp(10), 0, dp(10));
         webCard.addView(webTip);
         loggedBanner = text("✅ 已登录 Muse · 服务器监听审批中", 16, GREEN, true);
@@ -267,6 +272,21 @@ public class MainActivity extends Activity {
         });
         reloginBtn.setVisibility(View.GONE);
         webCard.addView(reloginBtn, lpM(0, 6));
+        relayBox = new LinearLayout(this);
+        ((LinearLayout) relayBox).setOrientation(LinearLayout.VERTICAL);
+        identityInput = input("手机号或邮箱", false);
+        ((LinearLayout) relayBox).addView(identityInput, lpM(10, 6));
+        TextView sendCodeBtn = capsuleBtn("发送验证码", true, v -> relaySendCode());
+        ((LinearLayout) relayBox).addView(sendCodeBtn, lpM(0, 6));
+        codeInput = input("验证码", false);
+        codeInput.setInputType(android.text.InputType.TYPE_CLASS_NUMBER);
+        ((LinearLayout) relayBox).addView(codeInput, lpM(0, 6));
+        TextView relayLoginBtn = capsuleBtn("登录 Muse（服务器）", true, v -> relayLogin());
+        ((LinearLayout) relayBox).addView(relayLoginBtn, lpM(0, 6));
+        relayStatus = text("", 13, cSub, false);
+        relayStatus.setPadding(0, dp(4), 0, dp(8));
+        ((LinearLayout) relayBox).addView(relayStatus);
+        webCard.addView(relayBox);
         webContainer = new FrameLayout(this);
         webContainer.setBackground(round(cChip, 14));
         webView = new WebView(this);
@@ -278,10 +298,11 @@ public class MainActivity extends Activity {
         webView.loadUrl("https://muse.ai/");
         webContainer.addView(webView, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, dp(320)));
+        webContainer.setVisibility(View.GONE);
         webCard.addView(webContainer, lpM(0, 10));
         LinearLayout webBtns = new LinearLayout(this); webBtnsRow = webBtns;
         webBtns.setOrientation(LinearLayout.HORIZONTAL);
-        webToggle = capsuleBtn("放大网页", false, v -> toggleWeb());
+        webToggle = capsuleBtn("备用：网页登录", false, v -> { webContainer.setVisibility(webContainer.getVisibility() == View.VISIBLE ? View.GONE : View.VISIBLE); });
         uploadBtn = capsuleBtn("上传会话到服务器", true, v -> uploadCookie()); TextView upload = uploadBtn;
         webBtns.addView(webToggle, lp(0, ViewGroup.LayoutParams.WRAP_CONTENT));
         ((LinearLayout.LayoutParams) webToggle.getLayoutParams()).weight = 1;
@@ -308,6 +329,8 @@ public class MainActivity extends Activity {
         other.addView(row("检查更新", chevron(v -> checkUpdate(true))));
         other.addView(divider());
         other.addView(row("保活设置（电池/自启动）", chevron(v -> openKeepAlive())));
+        other.addView(divider());
+        other.addView(row("账号设置", chevron(v -> { accountSettingsVisible = !accountSettingsVisible; refreshLoginUi(); })));
         root.addView(other);
         TextView note = text("使用前请在系统设置开启「流体云显示实时通知」，并允许本应用通知。审批出现时胶囊会显示具体站点/动作，点「允许一次」或「拒绝」即可，不用打开 Muse。", 12, cSub, false);
         note.setPadding(dp(16), dp(14), dp(16), 0);
@@ -372,9 +395,12 @@ public class MainActivity extends Activity {
         loggedBanner.setVisibility(logged ? View.VISIBLE : View.GONE);
         reloginBtn.setVisibility(logged ? View.VISIBLE : View.GONE);
         webTip.setVisibility(logged ? View.GONE : View.VISIBLE);
-        webContainer.setVisibility(logged ? View.GONE : View.VISIBLE);
+        if (relayBox != null) relayBox.setVisibility(logged ? View.GONE : View.VISIBLE);
+        if (logged) webContainer.setVisibility(View.GONE);
         webBtnsRow.setVisibility(logged ? View.GONE : View.VISIBLE);
         cancelBtn.setVisibility(logged ? View.VISIBLE : View.GONE);
+        if (accWrap != null) accWrap.setVisibility(
+                (!logged || !Api.loggedIn(this) || accountSettingsVisible) ? View.VISIBLE : View.GONE);
     }
 
     /** 同步服务器真实登录状态（/api/me），界面以服务器为准。 */
@@ -452,6 +478,46 @@ public class MainActivity extends Activity {
                 .putString("api_key", json.optString("api_key"))
                 .putString("role", json.optString("role", "user"))
                 .apply();
+    }
+
+    private void relaySendCode() {
+        if (!Api.loggedIn(this)) { toast("先注册/登录账号"); return; }
+        String identity = identityInput.getText().toString().trim();
+        if (identity.isEmpty()) { toast("先填手机号或邮箱"); return; }
+        relayStatus.setText("正在打开服务器登录页…");
+        bg(() -> {
+            try {
+                Api.Result r1 = Api.request(this, "POST", "/api/session/login/start", new JSONObject(), 60000);
+                if (!r1.ok()) { ui.post(() -> relayStatus.setText("打开登录页失败：" + r1.error())); return; }
+                ui.post(() -> relayStatus.setText("正在发送验证码…"));
+                Api.Result r = Api.request(this, "POST", "/api/session/login/identity",
+                        new JSONObject().put("identity", identity), 60000);
+                ui.post(() -> relayStatus.setText(r.ok()
+                        ? "验证码已发送，填入后点「登录 Muse（服务器）」"
+                        : "发送失败：" + r.error()));
+            } catch (Exception e) { ui.post(() -> relayStatus.setText("连不上服务器")); }
+        });
+    }
+
+    private void relayLogin() {
+        if (!Api.loggedIn(this)) { toast("先注册/登录账号"); return; }
+        String code = codeInput.getText().toString().trim();
+        if (code.isEmpty()) { toast("先填验证码"); return; }
+        relayStatus.setText("正在登录，等服务器浏览器完成…");
+        bg(() -> {
+            try {
+                Api.Result r = Api.request(this, "POST", "/api/session/login/code",
+                        new JSONObject().put("code", code), 90000);
+                ui.post(() -> {
+                    if (r.ok()) {
+                        Api.prefs(this).edit().putBoolean("muse_logged_in", true).apply();
+                        relayStatus.setText("✅ 已登录，服务器开始监听审批");
+                        refreshLoginUi();
+                        if (Api.isAdmin(this)) loadAdminUsers(true);
+                    } else relayStatus.setText("登录失败，检查验证码后重试");
+                });
+            } catch (Exception e) { ui.post(() -> relayStatus.setText("连不上服务器")); }
+        });
     }
 
     private void uploadCookie() {

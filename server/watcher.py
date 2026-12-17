@@ -1,18 +1,25 @@
 #!/usr/bin/env python3
-"""无头 Chromium 监听：单浏览器、每用户一个隔离 BrowserContext（Cookie 隔离）。
-通过 CDP 周期扫描 muse.ai 审批卡，抓到摘要回调 on_approval(user_id, summary, short)；
+"""无头 Chromium 监听：每用户一个独立 Chromium 进程 + 持久 profile 目录。
+原因（2026-12-17 实测）：muse.ai 登录凭据 keys 存在浏览器 IndexedDB
+(hatch-cvm-credentials)，只上传 Cookie 到服务器会导致 Noise WebSocket 被拒、
+页面卡在 Warming up、审批卡永不出现。必须在服务器浏览器里完成登录，
+凭据落在该用户 profile 里持久保存。
+登录中继：App 输入手机号/邮箱与验证码，服务器浏览器填表完成登录。
+通过 CDP 周期扫描审批卡，抓到摘要回调 on_approval(user_id, summary, short)；
 decide(user_id, decision) 注入点击批准/拒绝并确认卡片消失。
-纯标准库：内置最小 WebSocket 客户端连 CDP，不依赖第三方包。"""
-import base64, hashlib, json, os, socket, struct, subprocess, threading, time, urllib.request, urllib.parse
+纯标准库：内置最小 WebSocket 客户端连 CDP。"""
+import base64, hashlib, json, os, shutil, socket, struct, subprocess, threading, time, urllib.request, urllib.parse
 
 CHROMIUM = os.environ.get("CHROMIUM", "chromium")
-DEBUG_PORT = int(os.environ.get("CDP_PORT", "19222"))
-PROFILE = os.environ.get("CHROME_PROFILE", "/tmp/muse-fluid-chrome")
+BASE_PORT = int(os.environ.get("CDP_BASE_PORT", "19222"))
+PROFILES = os.environ.get("CHROME_PROFILES", "/opt/muse-fluid-server/profiles")
 MAX_USERS = int(os.environ.get("MAX_ONLINE_USERS", "12"))
 
 SCAN_JS = r"""
 (() => {
-  const btn = document.querySelector('[data-hatch-approval-primary-action="true"]');
+  let btn = document.querySelector('[data-hatch-approval-primary-action="true"]');
+  if (!btn) btn = [...document.querySelectorAll('button')]
+    .find(b => (b.innerText||'').trim() === '允许一次');
   if (!btn) return null;
   let card = btn;
   for (let i = 0; i < 8 && card.parentElement; i++) {
@@ -32,14 +39,61 @@ SCAN_JS = r"""
 CLICK_JS = r"""
 (decision => {
   let el = null;
-  if (decision === 'approve') el = document.querySelector('[data-hatch-approval-primary-action="true"]');
-  else el = [...document.querySelectorAll('button')].find(b => (b.innerText||'').trim() === '拒绝')
-        || document.querySelector('[data-pel-click="chat_inline_approval_decision"]');
+  if (decision === 'approve') {
+    el = document.querySelector('[data-hatch-approval-primary-action="true"]')
+      || [...document.querySelectorAll('button')].find(b => (b.innerText||'').trim() === '允许一次');
+  } else {
+    el = [...document.querySelectorAll('button')].find(b => (b.innerText||'').trim() === '拒绝')
+      || document.querySelector('[data-pel-click="chat_inline_approval_decision"]');
+  }
   if (!el) return false;
   el.click(); return true;
 })(%s)
 """
-GONE_JS = "document.querySelector('[data-hatch-approval-primary-action=\"true\"]') === null"
+GONE_JS = """!document.querySelector('[data-hatch-approval-primary-action="true"]')
+  && ![...document.querySelectorAll('button')].some(b => (b.innerText||'').trim() === '允许一次')"""
+STATE_JS = r"""
+JSON.stringify({url: location.href, title: document.title,
+  body: (document.body ? document.body.innerText.slice(0, 200) : ''),
+  inputs: [...document.querySelectorAll('input')].map(i =>
+    ({type: i.type, ph: i.placeholder || '', ac: i.autocomplete || ''})),
+  buttons: [...document.querySelectorAll('button')]
+    .map(b => (b.innerText||'').trim().slice(0, 24)).filter(Boolean).slice(0, 12)})
+"""
+FILL_JS = r"""
+(value => {
+  const inputs = [...document.querySelectorAll('input')]
+    .filter(i => i.offsetParent !== null && !i.disabled);
+  if (!inputs.length) return 'no-input';
+  const setVal = (el, v) => {
+    const proto = Object.getPrototypeOf(el);
+    const desc = Object.getOwnPropertyDescriptor(proto, 'value')
+      || Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value');
+    desc.set.call(el, v);
+    el.dispatchEvent(new Event('input', {bubbles: true}));
+    el.dispatchEvent(new Event('change', {bubbles: true}));
+  };
+  // 验证码可能是多个单字符框
+  if (inputs.length > 1 && inputs.every(i => (i.maxLength === 1 || i.inputMode === 'numeric'))
+      && /^\d+$/.test(value)) {
+    inputs.forEach((el, idx) => { el.focus(); setVal(el, value[idx] || ''); });
+    return 'filled-multi:' + inputs.length;
+  }
+  const el = inputs.find(i => /tel|email|text|number/.test(i.type)) || inputs[0];
+  el.focus(); setVal(el, value);
+  return 'filled:' + el.type + ':' + (el.placeholder || '');
+})(%s)
+"""
+SUBMIT_JS = r"""
+(() => {
+  const btns = [...document.querySelectorAll('button')].filter(b => !b.disabled);
+  const btn = btns.find(b => /继续|登录|确认|验证|下一步|Continue|Log in|Verify|Next/i
+    .test((b.innerText||'').trim()))
+    || btns.find(b => b.type === 'submit');
+  if (!btn) return 'no-button:' + btns.map(b => (b.innerText||'').trim().slice(0,12)).join('|');
+  btn.click(); return 'clicked:' + (btn.innerText||'').trim().slice(0, 24);
+})()
+"""
 
 
 class WS:
@@ -91,7 +145,7 @@ class WS:
             if n == 126: n = struct.unpack(">H", self._read(2))[0]
             elif n == 127: n = struct.unpack(">Q", self._read(8))[0]
             data = self._read(n) if n else b""
-            if op == 9:  # ping -> pong
+            if op == 9:
                 mask = os.urandom(4)
                 with self.lock:
                     self.sock.sendall(bytes([0x8A, 0x80 | len(data)]) + mask +
@@ -159,104 +213,194 @@ def parse_cookies(header):
 class Watcher:
     def __init__(self, on_approval):
         self.on_approval = on_approval
-        self.cdp = None
-        self.proc = None
-        self.users = {}          # user_id -> {context_id, target_id, session_id, last_hash}
+        self.users = {}   # user_id -> {proc, cdp, session_id, port, last_hash, last_diag, login_state}
         self.lock = threading.Lock()
-        self._scan_started = False
+        threading.Thread(target=self._scan_loop, daemon=True).start()
 
-    def _ensure_browser(self):
-        if self.cdp: return
-        try:
-            with urllib.request.urlopen(f"http://127.0.0.1:{DEBUG_PORT}/json/version", timeout=2) as r:
-                version = json.load(r)
-        except Exception:
-            self.proc = subprocess.Popen(
-                [CHROMIUM, "--headless=new", "--no-sandbox", "--disable-gpu",
-                 "--disable-dev-shm-usage", "--disable-extensions", "--mute-audio",
-                 f"--remote-debugging-port={DEBUG_PORT}", f"--user-data-dir={PROFILE}",
-                 "about:blank"], stdout=open("/tmp/muse-fluid-chrome.log", "ab"),
-                stderr=subprocess.STDOUT)
-            deadline = time.time() + 30
-            version = None
-            while time.time() < deadline:
-                try:
-                    with urllib.request.urlopen(f"http://127.0.0.1:{DEBUG_PORT}/json/version", timeout=2) as r:
-                        version = json.load(r); break
-                except Exception:
-                    time.sleep(0.5)
-            if not version: raise RuntimeError("chromium did not start")
-        self.cdp = CDP(version["webSocketDebuggerUrl"])
-        if not self._scan_started:
-            self._scan_started = True
-            threading.Thread(target=self._scan_loop, daemon=True).start()
+    # ---------- 浏览器生命周期 ----------
+    def _profile_dir(self, user_id):
+        return os.path.join(PROFILES, f"user-{user_id}")
 
-    def attach(self, user_id, cookie_header):
-        try:
-            self._attach_once(user_id, cookie_header)
-        except Exception as e:
-            print(f"watcher: attach retry after {e}", flush=True)
-            with self.lock:
-                self.users.clear()
-                if self.cdp:
-                    self.cdp.ws.close(); self.cdp = None
-                if self.proc:
-                    self.proc.terminate(); self.proc = None
-            import time as _t; _t.sleep(1)
-            self._attach_once(user_id, cookie_header)
+    def _ensure_user(self, user_id):
+        """确保该用户 Chromium 在跑，返回 user dict（调用方持锁）。"""
+        u = self.users.get(user_id)
+        if u and u["proc"].poll() is None:
+            return u
+        if user_id not in self.users and len(self.users) >= MAX_USERS:
+            raise RuntimeError(f"online user limit {MAX_USERS} reached")
+        port = BASE_PORT + (user_id % 500)
+        profile = self._profile_dir(user_id)
+        os.makedirs(profile, exist_ok=True)
+        proc = subprocess.Popen(
+            [CHROMIUM, "--headless=new", "--no-sandbox", "--disable-gpu",
+             "--disable-dev-shm-usage", "--disable-extensions", "--mute-audio",
+             "--window-size=1280,900",
+             f"--remote-debugging-port={port}", f"--user-data-dir={profile}",
+             "about:blank"],
+            stdout=open(f"/tmp/muse-fluid-chrome-{user_id}.log", "ab"),
+            stderr=subprocess.STDOUT)
+        version = None
+        deadline = time.time() + 30
+        while time.time() < deadline:
+            try:
+                with urllib.request.urlopen(f"http://127.0.0.1:{port}/json/version", timeout=2) as r:
+                    version = json.load(r); break
+            except Exception:
+                time.sleep(0.5)
+        if not version:
+            proc.terminate()
+            raise RuntimeError("chromium did not start")
+        cdp = CDP(version["webSocketDebuggerUrl"])
+        target = cdp.call("Target.createTarget", {"url": "about:blank"})["targetId"]
+        session = cdp.call("Target.attachToTarget",
+                           {"targetId": target, "flatten": True})["sessionId"]
+        cdp.call("Network.enable", session_id=session)
+        cdp.call("Page.enable", session_id=session)
+        try: cdp.call("Emulation.setFocusEmulationEnabled", {"enabled": True}, session_id=session)
+        except Exception: pass
+        u = {"proc": proc, "cdp": cdp, "session_id": session, "port": port,
+             "last_hash": None, "last_diag": 0, "login_state": "idle"}
+        self.users[user_id] = u
+        print(f"watcher: user {user_id} browser started port={port}", flush=True)
+        return u
 
-    def _attach_once(self, user_id, cookie_header):
-        with self.lock:
-            if user_id not in self.users and len(self.users) >= MAX_USERS:
-                raise RuntimeError(f"online user limit {MAX_USERS} reached")
-            self._ensure_browser()
-            self._detach_locked(user_id)
-            ctx = self.cdp.call("Target.createBrowserContext")["browserContextId"]
-            target = self.cdp.call("Target.createTarget",
-                                   {"url": "about:blank", "browserContextId": ctx})["targetId"]
-            session = self.cdp.call("Target.attachToTarget",
-                                    {"targetId": target, "flatten": True})["sessionId"]
-            self.cdp.call("Network.enable", session_id=session)
-            cookies = parse_cookies(cookie_header)
-            if cookies:
-                self.cdp.call("Network.setCookies", {"cookies": cookies}, session_id=session)
-            self.cdp.call("Page.enable", session_id=session)
-            self.cdp.call("Page.navigate", {"url": "https://muse.ai/"}, session_id=session)
-            self.users[user_id] = {"context_id": ctx, "target_id": target,
-                                   "session_id": session, "last_hash": None}
-        print(f"watcher: user {user_id} attached ({len(cookies)} cookies)", flush=True)
-
-    def _detach_locked(self, user_id):
-        u = self.users.pop(user_id, None)
-        if u and self.cdp:
-            try: self.cdp.call("Target.disposeBrowserContext",
-                               {"browserContextId": u["context_id"]}, timeout=5)
-            except Exception: pass
-
-    def detach(self, user_id):
-        with self.lock:
-            self._detach_locked(user_id)
-
-    def _evaluate(self, session_id, js):
-        r = self.cdp.call("Runtime.evaluate",
-                          {"expression": js, "returnByValue": True}, session_id=session_id)
+    def _evaluate(self, u, js, timeout=20):
+        r = u["cdp"].call("Runtime.evaluate",
+                          {"expression": js, "returnByValue": True, "awaitPromise": True},
+                          session_id=u["session_id"], timeout=timeout)
         return r.get("result", {}).get("value")
 
+    def _state(self, u):
+        raw = self._evaluate(u, STATE_JS)
+        return json.loads(raw) if raw else {}
+
+    def _navigate(self, u, url="https://muse.ai/"):
+        u["cdp"].call("Page.navigate", {"url": url}, session_id=u["session_id"])
+
+    def attach(self, user_id, cookie_header=None):
+        """恢复监听：启动用户浏览器并打开 muse.ai（profile 里已有登录凭据）。
+        cookie_header 仅作兼容：注入 Cookie（单独靠它无法完成 WS 连接）。"""
+        with self.lock:
+            u = self._ensure_user(user_id)
+            if cookie_header:
+                cookies = parse_cookies(cookie_header)
+                if cookies:
+                    u["cdp"].call("Network.setCookies", {"cookies": cookies},
+                                  session_id=u["session_id"])
+                    print(f"watcher: user {user_id} injected {len(cookies)} cookies", flush=True)
+            self._navigate(u)
+        print(f"watcher: user {user_id} attached", flush=True)
+
+    def detach(self, user_id, wipe_profile=False):
+        with self.lock:
+            u = self.users.pop(user_id, None)
+            if u:
+                try: u["cdp"].ws.close()
+                except Exception: pass
+                try:
+                    u["proc"].terminate()
+                    u["proc"].wait(timeout=5)
+                except Exception:
+                    try: u["proc"].kill()
+                    except Exception: pass
+            if wipe_profile:
+                shutil.rmtree(self._profile_dir(user_id), ignore_errors=True)
+        print(f"watcher: user {user_id} detached wipe={wipe_profile}", flush=True)
+
+    # ---------- 登录中继 ----------
+    def login_start(self, user_id):
+        with self.lock:
+            u = self._ensure_user(user_id)
+            self._navigate(u)
+            u["login_state"] = "identity"
+        time.sleep(4)
+        st = self._state(u)
+        print(f"watcher: user {user_id} login_start title={st.get('title')} "
+              f"inputs={st.get('inputs')} buttons={st.get('buttons')}", flush=True)
+        return st
+
+    def login_identity(self, user_id, identity):
+        with self.lock:
+            u = self._ensure_user(user_id)
+        print(f"watcher: user {user_id} fill identity ->",
+              self._evaluate(u, FILL_JS % json.dumps(identity)), flush=True)
+        time.sleep(0.5)
+        print(f"watcher: user {user_id} submit identity ->",
+              self._evaluate(u, SUBMIT_JS), flush=True)
+        u["login_state"] = "code"
+        time.sleep(4)
+        st = self._state(u)
+        print(f"watcher: user {user_id} after identity title={st.get('title')} "
+              f"inputs={st.get('inputs')} body={st.get('body','')[:120]!r}", flush=True)
+        return st
+
+    def login_code(self, user_id, code):
+        with self.lock:
+            u = self._ensure_user(user_id)
+        print(f"watcher: user {user_id} fill code ->",
+              self._evaluate(u, FILL_JS % json.dumps(code)), flush=True)
+        time.sleep(0.5)
+        print(f"watcher: user {user_id} submit code ->",
+              self._evaluate(u, SUBMIT_JS), flush=True)
+        # 等登录完成：页面出现聊天界面 / 不再是登录表单
+        for i in range(15):
+            time.sleep(2)
+            st = self._state(u)
+            body = st.get("body", "")
+            if "Warming up" in body or "Chats" in body or "Message" in body:
+                # 再等 WS 连上、聊天加载
+                time.sleep(6)
+                st = self._state(u)
+                u["login_state"] = "done"
+                print(f"watcher: user {user_id} login done title={st.get('title')} "
+                      f"body={st.get('body','')[:160]!r}", flush=True)
+                return True, st
+            print(f"watcher: user {user_id} login wait {i} body={body[:100]!r}", flush=True)
+        u["login_state"] = "failed"
+        return False, self._state(u)
+
+    def login_state(self, user_id):
+        with self.lock:
+            u = self.users.get(user_id)
+        if not u:
+            return {"state": "idle"}
+        try:
+            st = self._state(u)
+        except Exception as e:
+            return {"state": u["login_state"], "error": str(e)}
+        st["state"] = u["login_state"]
+        return st
+
+    # ---------- 审批扫描 ----------
     def _scan_loop(self):
         while True:
             time.sleep(2)
             with self.lock:
                 items = list(self.users.items())
             for user_id, u in items:
+                if u["proc"].poll() is not None:
+                    print(f"watcher: user {user_id} browser exited", flush=True)
+                    with self.lock:
+                        self.users.pop(user_id, None)
+                    continue
                 try:
-                    raw = self._evaluate(u["session_id"], SCAN_JS)
+                    raw = self._evaluate(u, SCAN_JS, timeout=10)
                     if not raw:
                         u["last_hash"] = None
+                        # 诊断日志：每 30 秒报一次页面状态
+                        if time.time() - u["last_diag"] > 30:
+                            u["last_diag"] = time.time()
+                            st = self._state(u)
+                            print(f"watcher: user {user_id} diag title={st.get('title')} "
+                                  f"url={st.get('url')} body={st.get('body','')[:120]!r}",
+                                  flush=True)
                         continue
                     data = json.loads(raw)
                     h = hashlib.sha256(data["summary"].encode()).hexdigest()
                     if h != u["last_hash"]:
                         u["last_hash"] = h
+                        print(f"watcher: user {user_id} approval captured: "
+                              f"{data['summary'][:120]}", flush=True)
                         self.on_approval(user_id, data["summary"], data.get("short", "待批准"))
                 except Exception as e:
                     print(f"watcher: scan user {user_id} error {e}", flush=True)
@@ -267,12 +411,12 @@ class Watcher:
             u = self.users.get(user_id)
         if not u: return False, "no active session"
         try:
-            clicked = self._evaluate(u["session_id"],
-                                     CLICK_JS % json.dumps("approve" if decision == "approve" else "reject"))
+            clicked = self._evaluate(
+                u, CLICK_JS % json.dumps("approve" if decision == "approve" else "reject"))
             if not clicked: return False, "approval button not found"
             for _ in range(10):
                 time.sleep(0.5)
-                if self._evaluate(u["session_id"], GONE_JS):
+                if self._evaluate(u, GONE_JS):
                     u["last_hash"] = None
                     return True, "confirmed"
             return False, "clicked but card still present"
