@@ -1,18 +1,22 @@
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="108dp" android:height="108dp"
     android:viewportWidth="108" android:viewportHeight="108">
-    <!-- fluid capsule -->
-    <path android:fillColor="#0A59F7"
-        android:pathData="M32,24h44a11,11 0,0 1,0 22h-44a11,11 0,0 1,0 -22z"/>
     <path android:fillColor="#FFFFFF"
-        android:pathData="M43,30a5,5 0,1 0,0.001 0z"/>
-    <path android:fillColor="#FFFFFF" android:fillAlpha="0.85"
-        android:pathData="M53,32h16a3,3 0,0 1,0 6h-16a3,3 0,0 1,0 -6z"/>
-    <!-- shield -->
-    <path android:fillColor="#FFFFFF"
-        android:pathData="M54,50L37,57.5V70c0,10.5 7.2,20.2 17,22.8C63.8,90.2 71,80.5 71,70V57.5z"/>
-    <path android:fillColor="#0A59F7"
-        android:pathData="M54,54.5L41,60.2V70c0,8.2 5.5,15.9 13,18.2C61.5,85.9 67,78.2 67,70V60.2z"/>
-    <path android:fillColor="#FFFFFF"
-        android:pathData="M51.4,79.4L43.6,71.6l2.7,-2.7l5.1,5.1l10.3,-10.3l2.7,2.7z"/>
+        android:pathData="M40,25h28a11,11 0,0 1,0 22h-28a11,11 0,0 1,0 -22z"/>
+    <path android:fillColor="#4F46E5"
+        android:pathData="M40.5,31.5a4.5,4.5 0,1 0,0.001 0z"/>
+    <path android:fillColor="#A5B4FC"
+        android:pathData="M52,33h16a3,3 0,0 1,0 6h-16a3,3 0,0 1,0 -6z"/>
+    <path android:fillColor="#FFFFFF" android:fillAlpha="0.92"
+        android:pathData="M37,56h34a4,4 0,0 1,4 4v4a4,4 0,0 1,-4 4h-34a4,4 0,0 1,-4 -4v-4a4,4 0,0 1,4 -4z"/>
+    <path android:fillColor="#22C55E"
+        android:pathData="M40,60a2,2 0,1 0,0.001 0z"/>
+    <path android:fillColor="#6366F1"
+        android:pathData="M47.5,60.5h19a1.5,1.5 0,0 1,0 3h-19a1.5,1.5 0,0 1,0 -3z"/>
+    <path android:fillColor="#FFFFFF" android:fillAlpha="0.92"
+        android:pathData="M37,72h34a4,4 0,0 1,4 4v4a4,4 0,0 1,-4 4h-34a4,4 0,0 1,-4 -4v-4a4,4 0,0 1,4 -4z"/>
+    <path android:fillColor="#22C55E"
+        android:pathData="M40,76a2,2 0,1 0,0.001 0z"/>
+    <path android:fillColor="#6366F1"
+        android:pathData="M47.5,76.5h19a1.5,1.5 0,0 1,0 3h-19a1.5,1.5 0,0 1,0 -3z"/>
 </vector>

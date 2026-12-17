@@ -49,8 +49,8 @@ import java.util.Locale;
 /** COUI 风格主界面：注册(邀请码)→WebView 登录 Muse→上传 Cookie→胶囊审批。
  *  管理员邀请码注册后显示内置管理后台（用户列表/在线状态，看不到 Cookie）。 */
 public class MainActivity extends Activity {
-    static final int VERSION_CODE = 1;
-    static final String VERSION_NAME = "1.0";
+    static final int VERSION_CODE = 2;
+    static final String VERSION_NAME = "1.1";
 
     private boolean dark;
     private int cBg, cCard, cText, cSub, cDivider, cAccent, cPressed, cChip;
@@ -503,6 +503,7 @@ public class MainActivity extends Activity {
                 ui.post(() -> {
                     if (code > VERSION_CODE) {
                         new AlertDialog.Builder(this)
+                                .setIcon(R.mipmap.ic_launcher)
                                 .setTitle("发现新版本 " + j.optString("versionName"))
                                 .setMessage(j.optString("notes", ""))
                                 .setNegativeButton("稍后", null)
